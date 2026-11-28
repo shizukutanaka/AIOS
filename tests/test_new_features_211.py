@@ -92,7 +92,8 @@ class TestFailureClassification(unittest.TestCase):
         proc = Proc()
         proc.returncode = returncode
         proc.stderr = stderr
-        with patch("aictl.core.goport.subprocess.run", return_value=proc):
+        with patch("aictl.core.goport.shutil.which", return_value="/usr/bin/go"), \
+                patch("aictl.core.goport.subprocess.run", return_value=proc):
             return check_go_port(Path("."))
 
     def test_successful_build_is_reported(self):
@@ -118,15 +119,17 @@ class TestFailureClassification(unittest.TestCase):
     def test_timeout_does_not_hang_the_gate(self):
         import subprocess
 
-        with patch("aictl.core.goport.subprocess.run",
-                   side_effect=subprocess.TimeoutExpired("go", 1)):
+        with patch("aictl.core.goport.shutil.which", return_value="/usr/bin/go"), \
+                patch("aictl.core.goport.subprocess.run",
+                      side_effect=subprocess.TimeoutExpired("go", 1)):
             status = check_go_port(Path("."))
         self.assertIsNone(status.builds)
         self.assertIn("timed out", status.detail)
 
     def test_unexpected_exception_is_swallowed(self):
-        with patch("aictl.core.goport.subprocess.run",
-                   side_effect=RuntimeError("boom")):
+        with patch("aictl.core.goport.shutil.which", return_value="/usr/bin/go"), \
+                patch("aictl.core.goport.subprocess.run",
+                      side_effect=RuntimeError("boom")):
             check_go_port(Path("."))   # must not raise
 
 
