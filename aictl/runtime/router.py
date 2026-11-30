@@ -40,6 +40,7 @@ class RouteRequest:
     tenant: str = ""
     latency_slo_ms: float = 0.0
     prompt: str = ""
+    partial_kv_enabled: bool = False
 
 
 @dataclass
@@ -233,6 +234,21 @@ class BrokerRouter:
                     cache = min(1.0, cache + _match.overlap_score * 0.15)
             except Exception:
                 pass  # best-effort; failure is non-critical
+            if getattr(req, "partial_kv_enabled", False):
+                try:
+                    from aictl.runtime.partial_kv import (
+                        get_default_partial_kv,
+                        split_prompt_chunks,
+                    )
+                    _chunks = split_prompt_chunks(req.prompt)
+                    if _chunks:
+                        _pmatch = get_default_partial_kv().score_endpoint(
+                            c.endpoint, _chunks, model=req.model,
+                        )
+                        if _pmatch.reuse_ratio > 0:
+                            cache = min(1.0, cache + _pmatch.reuse_ratio * 0.10)
+                except Exception:
+                    pass  # best-effort; failure is non-critical
 
         # Cost
         cost = 1.0 - ENGINE_COST.get(engine, 0.5)

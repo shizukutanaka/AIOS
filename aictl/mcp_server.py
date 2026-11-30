@@ -896,27 +896,140 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
         requested = params.get("protocolVersion", MCP_PROTOCOL_VERSION)
         negotiated = (requested if requested in SUPPORTED_MCP_VERSIONS
                      else MCP_PROTOCOL_VERSION)
-        return _response(req_id, {
+        payload: dict[str, Any] = {
             "protocolVersion": negotiated,
-            "capabilities": {"tools": {"listChanged": False}, "progress": {}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "progress": {},
+                "sessions": {"persistence": True},
+            },
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-        })
+        }
+        # Optional opt-in session persistence: only touches disk when the client
+        # explicitly requests a session via params.sessionId or params.persistSession.
+        req_sid = params.get("sessionId")
+        if req_sid or params.get("persistSession"):
+            from aictl.core.mcp_session import MCPSessionStore
+            store = MCPSessionStore()
+            try:
+                sess = store.load(req_sid) if req_sid else None
+                if sess is None:
+                    sess = store.create(
+                        session_id=req_sid or None,
+                        protocol_version=negotiated,
+                        client_info=params.get("clientInfo"),
+                    )
+                payload["sessionId"] = sess.session_id
+            except ValueError as exc:
+                return _error(req_id, -32602, str(exc))
+        return _response(req_id, payload)
 
     elif method == "server/discover":
         # The 2026-07-28 RC's stateless replacement for initialize: a client
         # can call this without any prior handshake to learn what the
-        # server supports. This server has no session state either way, so
-        # it's safe to expose identical info without requiring initialize
-        # first.
+        # server supports. Session persistence is opt-in, so stateless clients
+        # are unaffected.
         return _response(req_id, {
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "supportedVersions": list(SUPPORTED_MCP_VERSIONS),
-            "capabilities": {"tools": {"listChanged": False}, "progress": {}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "progress": {},
+                "sessions": {"persistence": True},
+            },
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
         })
 
     elif method == "initialized" or method.startswith("notifications/"):
         return None  # Notification, no response needed
+
+    elif method == "session/create":
+        from aictl.core.mcp_session import DEFAULT_MCP_SESSION_TTL, MCPSessionStore
+        store = MCPSessionStore()
+        try:
+            sess = store.create(
+                session_id=params.get("sessionId") or None,
+                protocol_version=str(params.get("protocolVersion", MCP_PROTOCOL_VERSION)),
+                client_info=params.get("clientInfo"),
+                context=params.get("context"),
+                ttl_seconds=int(params.get("ttlSeconds", DEFAULT_MCP_SESSION_TTL)),
+            )
+        except (ValueError, TypeError) as exc:
+            return _error(req_id, -32602, f"Invalid params: {exc}")
+        return _response(req_id, {
+            **sess.to_summary(),
+            "context": sess.context,
+        })
+
+    elif method == "session/resume":
+        sid = params.get("sessionId", "")
+        if not sid:
+            return _error(req_id, -32602, "Invalid params: missing sessionId")
+        from aictl.core.mcp_session import MCPSessionStore
+        sess = MCPSessionStore().load(sid)
+        if sess is None:
+            return _error(req_id, -32001, f"Session not found or expired: {sid}")
+        return _response(req_id, {
+            **sess.to_summary(),
+            "context": sess.context,
+            "history": sess.history,
+        })
+
+    elif method == "session/get":
+        sid = params.get("sessionId", "")
+        if not sid:
+            return _error(req_id, -32602, "Invalid params: missing sessionId")
+        from aictl.core.mcp_session import MCPSessionStore
+        sess = MCPSessionStore().load(sid)
+        if sess is None:
+            return _error(req_id, -32001, f"Session not found or expired: {sid}")
+        key = params.get("key")
+        if key is not None:
+            return _response(req_id, {
+                "sessionId": sess.session_id,
+                "key": str(key),
+                "value": sess.context.get(str(key)),
+            })
+        return _response(req_id, {
+            "sessionId": sess.session_id,
+            "context": sess.context,
+        })
+
+    elif method == "session/set":
+        sid = params.get("sessionId", "")
+        if not sid:
+            return _error(req_id, -32602, "Invalid params: missing sessionId")
+        updates = params.get("context")
+        if not isinstance(updates, dict):
+            key = params.get("key")
+            if key is None:
+                return _error(req_id, -32602, "Invalid params: provide context dict or key/value")
+            updates = {str(key): params.get("value")}
+        from aictl.core.mcp_session import MCPSessionStore
+        sess = MCPSessionStore().set_context(sid, updates)
+        if sess is None:
+            return _error(req_id, -32001, f"Session not found or expired: {sid}")
+        return _response(req_id, {
+            "sessionId": sess.session_id,
+            "context": sess.context,
+            "updatedAt": sess.updated_at,
+        })
+
+    elif method == "session/close":
+        sid = params.get("sessionId", "")
+        if not sid:
+            return _error(req_id, -32602, "Invalid params: missing sessionId")
+        from aictl.core.mcp_session import MCPSessionStore
+        deleted = MCPSessionStore().delete(sid)
+        return _response(req_id, {"sessionId": sid, "closed": deleted})
+
+    elif method == "session/list":
+        from aictl.core.mcp_session import MCPSessionStore
+        sessions = MCPSessionStore().list_sessions()
+        return _response(req_id, {
+            "sessions": [s.to_summary() for s in sessions],
+            "count": len(sessions),
+        })
 
     elif method == "tools/list":
         return _response(req_id, {
@@ -935,7 +1048,23 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
         # a client that never sends one gets no on_progress callback anywhere downstream.
         meta = params.get("_meta", {})
         progress_token = meta.get("progressToken") if isinstance(meta, dict) else None
+        session_id = (
+            (meta.get("sessionId") if isinstance(meta, dict) else None)
+            or params.get("sessionId")
+        )
+        t0 = time.monotonic()
         result = handle_tool(name, arguments, progress_token=progress_token)
+        if session_id:
+            try:
+                from aictl.core.mcp_session import MCPSessionStore
+                MCPSessionStore().record_tool_call(
+                    str(session_id),
+                    name,
+                    is_error=bool(result.get("isError", False)),
+                    duration_ms=(time.monotonic() - t0) * 1000.0,
+                )
+            except Exception:
+                pass  # session persistence must never break tool execution
         return _response(req_id, result)
 
     elif method == "ping":

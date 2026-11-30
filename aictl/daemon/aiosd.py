@@ -90,6 +90,9 @@ class AIOSHandler(BaseHTTPRequestHandler):
         """Do get."""
         path = urlparse(self.path).path.rstrip("/")
         routes = {
+            "": self._webui,
+            "/ui": self._webui,
+            "/favicon.ico": self._favicon,
             "/v1/health": self._health,
             "/v1/node": self._node_status,
             "/v1/runtime": self._runtime_info,
@@ -556,8 +559,35 @@ class AIOSHandler(BaseHTTPRequestHandler):
         kvbm = asdict(generate_kvbm_config())
         self._json_response({"dynamo": status, "kvbm": kvbm})
 
+    def _webui(self) -> None:
+        """Serve the localhost-only, zero-dependency HTML dashboard."""
+        client_host = (self.client_address[0] if self.client_address else "")
+        if client_host not in ("127.0.0.1", "::1", "localhost", ""):
+            self._json_response(
+                {"error": "Web UI is restricted to localhost"}, 403,
+            )
+            return
+        from aictl.daemon.webui import render_dashboard_html
+        body = render_dashboard_html().encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _favicon(self) -> None:
+        """Return 204 No Content for /favicon.ico to avoid browser 404 console noise."""
+        self.send_response(204)
+        self.end_headers()
+
     def _metering_status(self) -> None:
-        """Return token metering status."""
+        """Return token metering status and unified cost-reduction metrics."""
+        from aictl.core.cost_metrics import compute_cost_reduction
         from aictl.core.metering import TokenMeter
         from dataclasses import asdict
         meter = TokenMeter(self.store.dir)
@@ -566,6 +596,7 @@ class AIOSHandler(BaseHTTPRequestHandler):
             "entities": [asdict(b) for b in buckets],
             "total_entities": len(buckets),
             "total_tokens": sum(b.total_tokens for b in buckets),
+            "cost_reduction": compute_cost_reduction(self.store.dir).to_dict(),
         })
 
 

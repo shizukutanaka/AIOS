@@ -727,10 +727,20 @@ def answer(
         return (f"All retrieved sources were quarantined by the content policy "
                 f"({sources}). No trusted context remains to answer from.", [])
 
-    context_blob = "\n\n---\n\n".join(
+    formatted_chunks = [
         f"[Source: {Path(c.source).name}]\n{c.text}"
         for c, _ in matches
-    )
+    ]
+    if getattr(config, "partial_kv_reuse_enabled", False):
+        try:
+            from aictl.runtime.partial_kv import get_default_partial_kv
+            pkv = get_default_partial_kv()
+            formatted_chunks, _ = pkv.reorder_for_reuse(formatted_chunks)
+            pkv.record_chunks("local", formatted_chunks)
+        except Exception:
+            pass  # best-effort; never break RAG answering
+
+    context_blob = "\n\n---\n\n".join(formatted_chunks)
 
     try:
         import aictl

@@ -120,6 +120,13 @@ def register(sub: Any) -> None:
              "(e.g. --window 3600). 0 = cumulative.")
     fairshare.set_defaults(func=run_fairshare)
 
+    savings = sp.add_parser(
+        "savings",
+        help="Unified cost-reduction metrics across cache, partial KV, cascade, and local hosting.",
+    )
+    savings.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    savings.set_defaults(func=run_savings)
+
     p.set_defaults(func=run_summary)
 
 
@@ -557,6 +564,32 @@ def run_forecast(args: argparse.Namespace) -> int:
     print(f"  Trend-adjusted:           ¥{adjusted_monthly:>10,.0f}/month")
     print()
     ok("Forecast complete")
+    print()
+    return 0
+
+
+def run_savings(args: argparse.Namespace) -> int:
+    """Display unified cost-reduction metrics across all AIOS optimization levers."""
+    from aictl.core.cost_metrics import compute_cost_reduction
+    summary = compute_cost_reduction()
+    data = summary.to_dict()
+    if getattr(args, "json", False):
+        print_json(data)
+        return 0
+
+    levers = data["levers"]
+    print()
+    print("  ── Unified Cost-Reduction Metrics ─────────────────────")
+    print()
+    print_kv([
+        ("Total estimated savings", f"${data['total_cost_saved_usd']:.4f} ({data['cost_reduction_pct']:.1f}%)"),
+        ("Baseline (cloud equiv)",  f"${data['baseline_cost_usd']:.4f}"),
+        ("Estimated local cost",    f"${data['actual_cost_usd']:.4f}"),
+        ("Semantic cache",          f"${levers['semantic_cache']['saved_usd']:.4f} ({levers['semantic_cache']['tokens_saved']:,} tokens)"),
+        ("Partial KV reuse",        f"${levers['partial_kv_reuse']['saved_usd']:.4f} ({levers['partial_kv_reuse']['tokens_saved']:,} tokens)"),
+        ("Cascade routing",         f"${levers['cascade_routing']['saved_usd']:.4f} ({levers['cascade_routing']['avoided_escalations']} avoided escalations)"),
+        ("Local vs cloud delta",    f"${levers['local_vs_cloud']['saved_usd']:.4f} ({levers['local_vs_cloud']['metered_tokens']:,} metered tokens)"),
+    ])
     print()
     return 0
 

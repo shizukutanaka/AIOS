@@ -34,7 +34,10 @@ function over data `TokenMeter` already records, and nothing calls it until
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+import heapq
+import threading
+import time
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from aictl.core.metering import TokenBucket
@@ -173,3 +176,228 @@ def rank_by_service(buckets: list["TokenBucket"],
     """Entity ids ordered least-served first — the scheduling order itself."""
     return [b.entity_id for b in
             sorted(buckets, key=lambda b: weighted_service(b, output_weight))]
+
+
+# ── Bounded in-process FairQueue (queue-and-release) ─────────────────────────
+
+DEFAULT_FAIR_QUEUE_MAX_DEPTH = 32
+DEFAULT_FAIR_QUEUE_TIMEOUT_SECS = 10.0
+DEFAULT_FAIR_QUEUE_MAX_CONCURRENT = 8
+
+
+@dataclass
+class QueueTicket:
+    """Result of attempting to acquire a slot from FairQueue."""
+    admitted: bool
+    entity_id: str = ""
+    waited_ms: float = 0.0
+    reason: str = ""
+    ticket_id: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "admitted": self.admitted,
+            "entity_id": self.entity_id,
+            "waited_ms": round(self.waited_ms, 2),
+            "reason": self.reason,
+            "ticket_id": self.ticket_id,
+        }
+
+
+class FairQueue:
+    """Thread-safe, bounded, least-service-first queue-and-release scheduler.
+
+    Replaces immediate 503 rejection when `fair_share_queue_enabled` is True:
+    requests wait in a min-heap ordered by `(service, arrival_seq)` so the
+    least-served tenant is always released first when a concurrency slot opens.
+    Bounded by `max_depth` and per-request `timeout` so heavy bursts still shed
+    load cleanly with 503 instead of piling up unbounded threads.
+    """
+
+    def __init__(
+        self,
+        max_concurrent: int = DEFAULT_FAIR_QUEUE_MAX_CONCURRENT,
+        max_depth: int = DEFAULT_FAIR_QUEUE_MAX_DEPTH,
+    ) -> None:
+        self._max_concurrent = max(1, int(max_concurrent))
+        self._max_depth = max(1, int(max_depth))
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._active = 0
+        self._seq = 0
+        self._next_ticket_id = 1
+        self._active_tickets: set[int] = set()
+        # Heap entries: (priority_service, seq, cancelled_flag_list)
+        self._waiters: list[tuple[float, int, list[bool]]] = []
+        self._live_waiters = 0
+        # Counters
+        self._admitted_total = 0
+        self._queued_total = 0
+        self._timed_out_total = 0
+        self._rejected_full_total = 0
+
+    def configure(
+        self,
+        *,
+        max_concurrent: int | None = None,
+        max_depth: int | None = None,
+    ) -> None:
+        """Update queue bounds live (e.g. after config reload)."""
+        with self._cond:
+            if max_concurrent is not None and max_concurrent >= 1:
+                self._max_concurrent = int(max_concurrent)
+            if max_depth is not None and max_depth >= 1:
+                self._max_depth = int(max_depth)
+            self._cond.notify_all()
+
+    def _prune_head_locked(self) -> None:
+        while self._waiters and self._waiters[0][2][0]:
+            heapq.heappop(self._waiters)
+
+    def acquire(
+        self,
+        entity_id: str,
+        service: float,
+        *,
+        timeout: float = DEFAULT_FAIR_QUEUE_TIMEOUT_SECS,
+        should_yield: bool = False,
+    ) -> QueueTicket:
+        """Acquire an execution slot, waiting in least-service-first order if needed.
+
+        When `should_yield` is True (the entity exceeded `yield_ratio`), the
+        request is queued behind any lower-service waiters; if no slots are
+        occupied and no lower-service tenant is waiting, it still gets released
+        promptly rather than stalling an idle server.
+        """
+        start = time.monotonic()
+        deadline = start + max(0.0, float(timeout))
+        # Slightly penalize yielding entities only as a tie-breaker against
+        # non-yielding entities at identical service, while keeping service order.
+        priority = float(service) + (1e-6 if should_yield else 0.0)
+
+        with self._cond:
+            self._prune_head_locked()
+            # Fast path: slot available, not yielding (or server completely idle
+            # with no waiters), and no lower-service waiter ahead.
+            if (
+                self._active < self._max_concurrent
+                and (not should_yield or (self._active == 0 and not self._waiters))
+                and (not self._waiters or priority <= self._waiters[0][0])
+            ):
+                tid = self._issue_ticket_locked()
+                return QueueTicket(
+                    admitted=True,
+                    entity_id=entity_id,
+                    waited_ms=0.0,
+                    reason="admitted immediately",
+                    ticket_id=tid,
+                )
+
+            if self._live_waiters >= self._max_depth:
+                self._rejected_full_total += 1
+                return QueueTicket(
+                    admitted=False,
+                    entity_id=entity_id,
+                    waited_ms=(time.monotonic() - start) * 1000.0,
+                    reason=f"fair queue full ({self._max_depth} waiting)",
+                )
+
+            self._seq += 1
+            seq = self._seq
+            cancelled = [False]
+            entry = (priority, seq, cancelled)
+            heapq.heappush(self._waiters, entry)
+            self._live_waiters += 1
+            self._queued_total += 1
+
+            try:
+                while True:
+                    self._prune_head_locked()
+                    is_head = bool(self._waiters and self._waiters[0][1] == seq)
+                    if is_head and self._active < self._max_concurrent:
+                        heapq.heappop(self._waiters)
+                        cancelled[0] = True
+                        self._live_waiters -= 1
+                        tid = self._issue_ticket_locked()
+                        waited_ms = (time.monotonic() - start) * 1000.0
+                        return QueueTicket(
+                            admitted=True,
+                            entity_id=entity_id,
+                            waited_ms=waited_ms,
+                            reason="admitted after queue wait",
+                            ticket_id=tid,
+                        )
+
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        cancelled[0] = True
+                        self._live_waiters -= 1
+                        self._prune_head_locked()
+                        self._timed_out_total += 1
+                        waited_ms = (time.monotonic() - start) * 1000.0
+                        return QueueTicket(
+                            admitted=False,
+                            entity_id=entity_id,
+                            waited_ms=waited_ms,
+                            reason=f"fair queue timeout after {timeout:.2f}s",
+                        )
+
+                    self._cond.wait(timeout=remaining)
+            except BaseException:
+                if not cancelled[0]:
+                    cancelled[0] = True
+                    self._live_waiters -= 1
+                    self._prune_head_locked()
+                raise
+
+    def _issue_ticket_locked(self) -> int:
+        self._active += 1
+        self._admitted_total += 1
+        tid = self._next_ticket_id
+        self._next_ticket_id += 1
+        self._active_tickets.add(tid)
+        return tid
+
+    def release(self, ticket: QueueTicket | None) -> None:
+        """Release a previously acquired ticket and wake waiting requests."""
+        if ticket is None or not ticket.admitted or ticket.ticket_id == 0:
+            return
+        with self._cond:
+            if ticket.ticket_id in self._active_tickets:
+                self._active_tickets.remove(ticket.ticket_id)
+                self._active = max(0, self._active - 1)
+                self._cond.notify_all()
+
+    def stats(self) -> dict[str, Any]:
+        """Snapshot of current queue occupancy and lifetime counters."""
+        with self._lock:
+            return {
+                "active": self._active,
+                "waiting": self._live_waiters,
+                "max_concurrent": self._max_concurrent,
+                "max_depth": self._max_depth,
+                "admitted_total": self._admitted_total,
+                "queued_total": self._queued_total,
+                "timed_out_total": self._timed_out_total,
+                "rejected_full_total": self._rejected_full_total,
+            }
+
+
+_default_fair_queue: FairQueue | None = None
+_default_queue_lock = threading.Lock()
+
+
+def get_default_fair_queue() -> FairQueue:
+    """Return the process-wide default FairQueue instance."""
+    global _default_fair_queue
+    with _default_queue_lock:
+        if _default_fair_queue is None:
+            _default_fair_queue = FairQueue()
+        return _default_fair_queue
+
+
+def reset_default_fair_queue() -> None:
+    """Reset the default FairQueue (for test isolation)."""
+    global _default_fair_queue
+    with _default_queue_lock:
+        _default_fair_queue = None

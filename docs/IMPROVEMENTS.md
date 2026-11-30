@@ -425,7 +425,11 @@ A deeper sweep surfaced four more areas, each grounded in an existing module.
   frequency-scaling** settings and report kWh + CO₂e alongside dollars, turning TCO into
   TCO+carbon. ✅ **done** (`aictl tco carbon`, see above).
 
-## N. MCP server & agent interoperability — observability ✅ + streaming ✅ (Pass 188); session persistence open
+## N. MCP server & agent interoperability — observability ✅ + streaming ✅ (Pass 188) + session persistence ✅
+- `aictl/mcp_server.py` exposes 19 tools over JSON-RPC 2.0 stdio, staying stateless by default.
+  Clients that opt in via `session/create`, `session/resume`, `session/get`, `session/set`,
+  `session/close`, `session/list`, or `params._meta.sessionId` persist bounded tool-call history
+  and context atomically under `<state_dir>/mcp_sessions/` (`aictl/core/mcp_session.py`).
 
 - **Current:** a 19-tool JSON-RPC MCP server (`aictl/mcp_server`). Proposal (1) below is
   already done — this doc previously claimed otherwise; verified false by reading the code:

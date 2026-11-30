@@ -270,6 +270,37 @@ def _validate_config(config: Any) -> list[str]:
         problems.append("fair_share_window_seconds must be a number, got "
                         f"{d.get('fair_share_window_seconds')!r}")
 
+    # FairQueue bounds
+    if not isinstance(d.get("fair_share_queue_enabled", False), bool):
+        problems.append("fair_share_queue_enabled must be a boolean, got "
+                        f"{d.get('fair_share_queue_enabled')!r}")
+    try:
+        depth = int(d.get("fair_share_queue_max_depth", 32))
+        if depth < 1:
+            problems.append(f"fair_share_queue_max_depth must be >= 1, got {depth}")
+    except (TypeError, ValueError):
+        problems.append("fair_share_queue_max_depth must be an integer, got "
+                        f"{d.get('fair_share_queue_max_depth')!r}")
+    try:
+        qtimeout = float(d.get("fair_share_queue_timeout_seconds", 10.0))
+        if qtimeout <= 0:
+            problems.append(
+                f"fair_share_queue_timeout_seconds must be > 0, got {qtimeout}")
+    except (TypeError, ValueError):
+        problems.append("fair_share_queue_timeout_seconds must be a number, got "
+                        f"{d.get('fair_share_queue_timeout_seconds')!r}")
+    try:
+        max_conc = int(d.get("fair_share_max_concurrent", 8))
+        if max_conc < 1:
+            problems.append(f"fair_share_max_concurrent must be >= 1, got {max_conc}")
+    except (TypeError, ValueError):
+        problems.append("fair_share_max_concurrent must be an integer, got "
+                        f"{d.get('fair_share_max_concurrent')!r}")
+
+    if not isinstance(d.get("partial_kv_reuse_enabled", False), bool):
+        problems.append("partial_kv_reuse_enabled must be a boolean, got "
+                        f"{d.get('partial_kv_reuse_enabled')!r}")
+
     # cache_similarity_floor must be a valid cosine-similarity bound: 0 (or
     # below) would match everything indiscriminately, and cosine similarity
     # for these embeddings never exceeds 1.0.
@@ -507,6 +538,11 @@ def _dict_to_config(d: dict[str, Any]) -> Config:
         fair_share_policy=d.get("fair_share_policy", "off"),
         fair_share_yield_ratio=d.get("fair_share_yield_ratio", 2.0),
         fair_share_window_seconds=d.get("fair_share_window_seconds", 3600.0),
+        fair_share_queue_enabled=d.get("fair_share_queue_enabled", False),
+        fair_share_queue_max_depth=d.get("fair_share_queue_max_depth", 32),
+        fair_share_queue_timeout_seconds=d.get("fair_share_queue_timeout_seconds", 10.0),
+        fair_share_max_concurrent=d.get("fair_share_max_concurrent", 8),
+        partial_kv_reuse_enabled=d.get("partial_kv_reuse_enabled", False),
         guard_model_check_endpoint=d.get("guard_model_check_endpoint", ""),
         guard_model_check_model=d.get("guard_model_check_model", "llama-guard3"),
         cache_similarity_floor=d.get("cache_similarity_floor", 0.92),

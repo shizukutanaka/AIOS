@@ -119,20 +119,21 @@ class TestTenantClassesEnforcementLegend(unittest.TestCase):
         self.assertIn("generation_only", data["enforcement"])
 
     def test_proxy_enforced_fields_match_what_proxy_py_actually_checks(self):
-        # These four are the fields Passes 164-166 wired into proxy.py; this
-        # test would fail if that set ever silently drifted from the legend.
+        # These five are the fields Passes 164-166 + audit_level wired into proxy.py;
+        # this test would fail if that set ever silently drifted from the legend.
         code, text = _cli_tenant(["--json", "tenant", "classes"])
         data = json.loads(text)
         self.assertEqual(set(data["enforcement"]["proxy_enforced"]),
                          {"max_requests_per_min", "max_tokens_per_min",
-                          "allow_internet", "require_signed_models"})
+                          "allow_internet", "require_signed_models",
+                          "audit_level"})
 
     def test_generation_only_fields_are_the_hardware_allocation_ones(self):
         code, text = _cli_tenant(["--json", "tenant", "classes"])
         data = json.loads(text)
         self.assertEqual(set(data["enforcement"]["generation_only"]),
                          {"max_gpu_slices", "max_memory_gb", "max_vram_gb",
-                          "max_models", "audit_level"})
+                          "max_models"})
 
     def test_classes_data_unchanged_by_the_new_wrapper(self):
         # The wrapper changed the top-level JSON shape (classes/enforcement
