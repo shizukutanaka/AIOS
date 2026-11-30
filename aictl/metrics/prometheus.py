@@ -186,6 +186,50 @@ def _emit_value_prop_metrics(lines: list[str]) -> None:
     except Exception:
         pass  # stats file absent until first cascade run
 
+    # Unified cost-reduction metrics across semantic cache, partial KV, cascade, and local-vs-cloud.
+    try:
+        from aictl.core.cost_metrics import compute_cost_reduction
+        cr = compute_cost_reduction()
+        _counter(lines, "aios_cost_saved_usd_total",
+                 "Total estimated USD saved across all AIOS optimization levers",
+                 round(cr.total_cost_saved_usd, 6))
+        _gauge(lines, "aios_cost_reduction_ratio",
+               "Estimated fraction of baseline inference cost saved (0.0-1.0)",
+               round(cr.cost_reduction_pct / 100.0, 4))
+        _counter(lines, "aios_partial_kv_reused_tokens_total",
+                 "Estimated input tokens reused via partial KV cache chunk matching",
+                 cr.partial_kv_tokens_saved)
+        lines.append("# HELP aios_cost_saved_by_lever_usd_total Estimated USD saved broken down by optimization lever")
+        lines.append("# TYPE aios_cost_saved_by_lever_usd_total counter")
+        for lever_name, lever_val in (
+            ("semantic_cache", cr.semantic_cache_saved_usd),
+            ("partial_kv_reuse", cr.partial_kv_saved_usd),
+            ("cascade_routing", cr.cascade_saved_usd),
+            ("local_vs_cloud", cr.local_vs_cloud_saved_usd),
+        ):
+            lines.append(
+                f'aios_cost_saved_by_lever_usd_total{{lever="{lever_name}"}} {round(lever_val, 6)}'
+            )
+    except Exception:
+        pass
+
+    # Fair-share queue stats (only emitted when opt-in FairQueue has activity).
+    try:
+        from aictl.core.fair_scheduler import get_default_fair_queue
+        fq = get_default_fair_queue().stats()
+        if fq.get("queued_total", 0) > 0 or fq.get("active", 0) > 0:
+            _gauge(lines, "aios_fair_queue_waiting",
+                   "Current requests waiting in the fair-share queue",
+                   fq["waiting"])
+            _gauge(lines, "aios_fair_queue_active",
+                   "Current in-flight requests holding a fair-share queue slot",
+                   fq["active"])
+            _counter(lines, "aios_fair_queue_timeouts_total",
+                     "Total requests timed out in the fair-share queue",
+                     fq["timed_out_total"])
+    except Exception:
+        pass
+
 
 def _escape_label(v: Any) -> str:
     """Escape a Prometheus label value (\\, ", and newline) per the text format."""

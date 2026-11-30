@@ -95,9 +95,47 @@ class Tenant:
     total_tokens: int = 0
 
 
+VALID_AUDIT_LEVELS = ("minimal", "standard", "detailed")
+
+# Events that represent security/policy/egress decisions and must be recorded
+# even when a tenant's audit_level is "minimal".
+_SECURITY_AUDIT_PREFIXES = (
+    "trust.", "guard.", "fairshare.", "proxy.cloud_fallback",
+)
+
+
 def get_tenant_class(name: str) -> TenantClass:
     """Get tenant class."""
     return TENANT_CLASSES.get(name, TENANT_CLASSES["standard"])
+
+
+def get_tenant_audit_level(tenant: dict[str, Any] | None) -> str:
+    """Resolve the effective audit_level for a tenant record (or None -> standard)."""
+    if tenant is None:
+        return "standard"
+    tc = get_tenant_class(tenant.get("tenant_class", "standard"))
+    return tc.audit_level if tc.audit_level in VALID_AUDIT_LEVELS else "standard"
+
+
+def should_audit_event(audit_level: str, event: str,
+                       outcome: str = "success") -> bool:
+    """Decide whether an event should be written at the given tenant audit_level.
+
+    - minimal  (dev):       security/policy/egress events and failures/warnings only;
+                            suppresses routine successful proxy.request entries.
+    - standard (standard):  routine proxy.request + all security/policy events;
+                            suppresses verbose per-completion detail records.
+    - detailed (regulated): everything, including per-completion/embedding metadata.
+    """
+    level = audit_level if audit_level in VALID_AUDIT_LEVELS else "standard"
+    if level == "detailed":
+        return True
+    if outcome != "success" or event.startswith(_SECURITY_AUDIT_PREFIXES):
+        return True
+    if level == "minimal":
+        return False
+    # standard: log routine request auth, skip verbose completion/embedding records
+    return event not in ("proxy.completion", "proxy.embedding")
 
 
 class TenantRateLimiter:

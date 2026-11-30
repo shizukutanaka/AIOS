@@ -106,6 +106,15 @@ class Config:
     fair_share_yield_ratio: float = 2.0  # defer above this multiple of an even share
     # Rolling window the gate measures service over. 0 = all-time cumulative.
     fair_share_window_seconds: float = 3600.0
+    # Bounded least-service-first FairQueue (queue-and-release instead of
+    # immediate 503). Default off — preserves exact stateless 503 behavior.
+    fair_share_queue_enabled: bool = False
+    fair_share_queue_max_depth: int = 32
+    fair_share_queue_timeout_seconds: float = 10.0
+    fair_share_max_concurrent: int = 8
+    # Partial KV cache reuse (CacheBlend-style chunk-level warm tracking and
+    # canonical RAG chunk reordering). Default off — zero overhead until enabled.
+    partial_kv_reuse_enabled: bool = False
     # Optional model-based content check (IMPROVEMENTS.md item G, proposal 3):
     # empty endpoint = disabled (zero-dep default, no network call ever made).
     # Set both to point the proxy's guard gate at a local Llama-Guard-style
@@ -204,6 +213,18 @@ def load_config(state_dir: Path | None = None) -> Config:
                                             c.fair_share_yield_ratio)
         c.fair_share_window_seconds = data.get("fair_share_window_seconds",
                                                c.fair_share_window_seconds)
+        c.fair_share_queue_enabled = data.get("fair_share_queue_enabled",
+                                              c.fair_share_queue_enabled)
+        c.fair_share_queue_max_depth = data.get("fair_share_queue_max_depth",
+                                                c.fair_share_queue_max_depth)
+        c.fair_share_queue_timeout_seconds = data.get(
+            "fair_share_queue_timeout_seconds",
+            c.fair_share_queue_timeout_seconds,
+        )
+        c.fair_share_max_concurrent = data.get("fair_share_max_concurrent",
+                                               c.fair_share_max_concurrent)
+        c.partial_kv_reuse_enabled = data.get("partial_kv_reuse_enabled",
+                                              c.partial_kv_reuse_enabled)
         c.guard_model_check_endpoint = data.get("guard_model_check_endpoint",
                                                 c.guard_model_check_endpoint)
         c.guard_model_check_model = data.get("guard_model_check_model",

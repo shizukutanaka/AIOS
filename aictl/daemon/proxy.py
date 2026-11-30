@@ -121,11 +121,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Record usage
         mgr.record_usage(key.key_id)
 
-        # Audit
-        from aictl.core.audit import audit
-        audit("proxy.request", resource=key.name, action="inference",
-              state_dir=self.store.dir if self.store else None,
-              key_id=key.key_id)
+        # Audit — respects tenant class audit_level (minimal/standard/detailed)
+        from aictl.core.tenant import get_tenant_audit_level, should_audit_event
+        audit_level = get_tenant_audit_level(tenant)
+        if should_audit_event(audit_level, "proxy.request", "success"):
+            from aictl.core.audit import audit
+            extra: dict[str, Any] = {"key_id": key.key_id, "audit_level": audit_level}
+            if tenant is not None:
+                extra["tenant"] = tenant["id"]
+            audit("proxy.request", resource=key.name, action="inference",
+                  state_dir=self.store.dir if self.store else None,
+                  **extra)
 
         return True
 
@@ -250,10 +256,36 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except Exception:
             return True, ""
 
-        if decision.admit:
+        if decision.admit and not (
+            policy == "enforce"
+            and bool(getattr(config, "fair_share_queue_enabled", False))
+        ):
             return True, ""
 
         if policy == "enforce":
+            if bool(getattr(config, "fair_share_queue_enabled", False)):
+                try:
+                    from aictl.core.fair_scheduler import get_default_fair_queue
+                    queue = get_default_fair_queue()
+                    queue.configure(
+                        max_concurrent=int(getattr(config, "fair_share_max_concurrent", 8)),
+                        max_depth=int(getattr(config, "fair_share_queue_max_depth", 32)),
+                    )
+                    ticket = queue.acquire(
+                        entity_id,
+                        decision.service,
+                        timeout=float(getattr(config, "fair_share_queue_timeout_seconds", 10.0)),
+                        should_yield=not decision.admit,
+                    )
+                except Exception:
+                    return True, ""
+                if ticket.admitted:
+                    self._fair_ticket = ticket
+                    return True, ""
+                self._audit("fairshare.deferred", ticket.reason,
+                            action="defer", outcome="blocked")
+                return False, f"Deferred by fair-share queue: {ticket.reason}"
+
             self._audit("fairshare.deferred", decision.reason,
                         action="defer", outcome="blocked")
             return False, f"Deferred by fair-share policy: {decision.reason}"
@@ -263,6 +295,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._audit("fairshare.warning", decision.reason,
                     action="allow", outcome="warning")
         return True, ""
+
+    def _release_fair_share(self) -> None:
+        """Release any FairQueue ticket held by this request handler."""
+        ticket = getattr(self, "_fair_ticket", None)
+        if ticket is not None:
+            self._fair_ticket = None
+            try:
+                from aictl.core.fair_scheduler import get_default_fair_queue
+                get_default_fair_queue().release(ticket)
+            except Exception:
+                pass
 
     def _check_guard(self, body: dict[str, Any]) -> tuple[bool, str]:
         """Content-policy gate (prompt injection / jailbreak / system-leak)
@@ -372,74 +415,83 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._error(503, fair_reason, headers=_retry_after())
             return
 
-        # Route
-        router = self._get_router()
-        prompt = self._completion_prefix(body) if isinstance(model, str) else ""
-        decision = router.route(RouteRequest(model=model, objective="balanced", prompt=prompt))
-
-        if not decision.endpoint:
-            # Try cloud fallback
-            result = self._try_cloud_fallback(body)
-            if result:
-                return
-            self._error(503, "No available engine (local or cloud)",
-                        {"reason_codes": decision.reason_codes})
-            return
-
-        # Forward to selected engine
-        target_url = f"{decision.endpoint.rstrip('/')}{self.path}"
-        stream = body.get("stream", False)
-
         try:
-            data = json.dumps(body).encode()
-            req = urllib.request.Request(
-                target_url, data=data,
-                headers={"Content-Type": "application/json"},
-            )
+            # Route
+            router = self._get_router()
+            prompt = self._completion_prefix(body) if isinstance(model, str) else ""
+            decision = router.route(RouteRequest(model=model, objective="balanced", prompt=prompt))
 
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                if stream:
-                    # NOTE: guard_redact_output does NOT apply to streaming
-                    # responses -- SSE chunks are piped straight through with
-                    # no buffering/reassembly point (_stream_response below).
-                    # A regulated deployment that needs output redaction must
-                    # disable streaming; documented, not silently ignored.
-                    if not self._stream_response(resp, decision):
-                        return
-                else:
-                    result = resp.read()
-                    result = self._redact_response_pii(result)
-                    end_ns = time.time_ns()
+            if not decision.endpoint:
+                # Try cloud fallback
+                result = self._try_cloud_fallback(body)
+                if result:
+                    return
+                self._error(503, "No available engine (local or cloud)",
+                            {"reason_codes": decision.reason_codes})
+                return
 
-                    # Token metering
-                    self._meter_tokens(body, result)
+            # Forward to selected engine
+            target_url = f"{decision.endpoint.rstrip('/')}{self.path}"
+            stream = body.get("stream", False)
 
-                    # GenAI span
-                    self._record_genai_span(body, result, decision, start_ns, end_ns)
-
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("X-AIOS-Engine", decision.selected_engine)
-                    self.send_header("X-AIOS-Score", str(decision.score))
-                    self.end_headers()
-                    self.wfile.write(result)
-
-        except urllib.error.HTTPError as e:
-            # Preserve the upstream error body (e.g. vLLM's validation message)
-            # so OpenAI-compatible clients can surface the real cause.
-            detail = ""
             try:
-                detail = e.read().decode("utf-8", "replace")[:500]
-            except Exception:
-                pass
-            msg = f"Upstream error from {decision.selected_engine}"
-            if detail:
-                msg += f": {detail}"
-            self._error(e.code, msg)
-        except Exception as e:
-            self._error(502, f"Proxy error: {e}")
-        else:
-            prefix_route.get_default_tracker().observe(decision.endpoint, prompt, model=model)
+                data = json.dumps(body).encode()
+                req = urllib.request.Request(
+                    target_url, data=data,
+                    headers={"Content-Type": "application/json"},
+                )
+
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    if stream:
+                        # NOTE: guard_redact_output does NOT apply to streaming
+                        # responses -- SSE chunks are piped straight through with
+                        # no buffering/reassembly point (_stream_response below).
+                        # A regulated deployment that needs output redaction must
+                        # disable streaming; documented, not silently ignored.
+                        if not self._stream_response(resp, decision):
+                            return
+                    else:
+                        result = resp.read()
+                        result = self._redact_response_pii(result)
+                        end_ns = time.time_ns()
+
+                        # Token metering
+                        self._meter_tokens(body, result)
+
+                        # GenAI span
+                        self._record_genai_span(body, result, decision, start_ns, end_ns)
+
+                        # Detailed tenant audit (regulated class: audit_level=detailed)
+                        self._audit_detailed_inference(
+                            "proxy.completion", model, decision, result,
+                            latency_ms=(end_ns - start_ns) / 1_000_000,
+                        )
+
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("X-AIOS-Engine", decision.selected_engine)
+                        self.send_header("X-AIOS-Score", str(decision.score))
+                        self.end_headers()
+                        self.wfile.write(result)
+
+            except urllib.error.HTTPError as e:
+                # Preserve the upstream error body (e.g. vLLM's validation message)
+                # so OpenAI-compatible clients can surface the real cause.
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8", "replace")[:500]
+                except Exception:
+                    pass
+                msg = f"Upstream error from {decision.selected_engine}"
+                if detail:
+                    msg += f": {detail}"
+                self._error(e.code, msg)
+            except Exception as e:
+                self._error(502, f"Proxy error: {e}")
+            else:
+                prefix_route.get_default_tracker().observe(decision.endpoint, prompt, model=model)
+        finally:
+            self._release_fair_share()
 
     def _stream_response(self, resp: Any, decision: Any) -> bool:
         """Stream the response back to the client as SSE."""
@@ -489,23 +541,29 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._error(503, fair_reason, headers=_retry_after())
             return
 
-        router = self._get_router()
-        decision = router.route(RouteRequest(model=model, objective="throughput"))
-
-        if not decision.endpoint:
-            self._error(503, "No available engine")
-            return
-
-        target_url = f"{decision.endpoint.rstrip('/')}/v1/embeddings"
         try:
-            data = json.dumps(body).encode()
-            req = urllib.request.Request(target_url, data=data,
-                                        headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                result = resp.read()
-                self._raw_response(200, result)
-        except Exception as e:
-            self._error(502, f"Proxy error: {e}")
+            router = self._get_router()
+            decision = router.route(RouteRequest(model=model, objective="throughput"))
+
+            if not decision.endpoint:
+                self._error(503, "No available engine")
+                return
+
+            target_url = f"{decision.endpoint.rstrip('/')}/v1/embeddings"
+            try:
+                data = json.dumps(body).encode()
+                req = urllib.request.Request(target_url, data=data,
+                                            headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    result = resp.read()
+                    self._audit_detailed_inference(
+                        "proxy.embedding", model, decision, result,
+                    )
+                    self._raw_response(200, result)
+            except Exception as e:
+                self._error(502, f"Proxy error: {e}")
+        finally:
+            self._release_fair_share()
 
     def _list_models(self) -> None:
         """Aggregate models from all engines."""
@@ -583,9 +641,55 @@ class ProxyHandler(BaseHTTPRequestHandler):
         """Best-effort audit write (never raises into the request path)."""
         try:
             from aictl.core.audit import AuditLog, AuditEntry
+            from aictl.core.tenant import get_tenant_audit_level, should_audit_event
+            tenant = self._current_tenant()
+            audit_level = get_tenant_audit_level(tenant)
+            if not should_audit_event(audit_level, event, outcome):
+                return
+            enriched = dict(details)
+            enriched.setdefault("audit_level", audit_level)
+            if tenant is not None:
+                enriched.setdefault("tenant", tenant["id"])
             AuditLog(self.store.dir if self.store else None).write(AuditEntry(
                 event=event, resource=resource, action=action,
-                outcome=outcome, details=details))
+                outcome=outcome, details=enriched))
+        except Exception:
+            pass
+
+    def _audit_detailed_inference(
+        self, event: str, model: str, decision: Any, response_bytes: bytes,
+        *, latency_ms: float | None = None,
+    ) -> None:
+        """Emit per-inference metadata audit entry only for audit_level=detailed tenants."""
+        try:
+            from aictl.core.tenant import get_tenant_audit_level, should_audit_event
+            tenant = self._current_tenant()
+            audit_level = get_tenant_audit_level(tenant)
+            if not should_audit_event(audit_level, event, "success"):
+                return
+            usage: dict[str, Any] = {}
+            try:
+                resp = json.loads(response_bytes)
+                if isinstance(resp, dict) and isinstance(resp.get("usage"), dict):
+                    usage = resp["usage"]
+            except Exception:
+                pass
+            details: dict[str, Any] = {
+                "model": model,
+                "engine": getattr(decision, "selected_engine", ""),
+                "endpoint": getattr(decision, "endpoint", ""),
+                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+                "audit_level": audit_level,
+            }
+            if latency_ms is not None:
+                details["latency_ms"] = round(latency_ms, 2)
+            if tenant is not None:
+                details["tenant"] = tenant["id"]
+            from aictl.core.audit import AuditLog, AuditEntry
+            AuditLog(self.store.dir if self.store else None).write(AuditEntry(
+                event=event, resource=model or "unknown", action="inference",
+                outcome="success", details=details))
         except Exception:
             pass
 
