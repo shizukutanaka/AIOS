@@ -327,7 +327,7 @@ class TestWebUI(unittest.TestCase):
         self.assertIn("AIOS Local Inference Dashboard", html)
         self.assertIn("/v1/health", html)
         self.assertIn("/v1/metering", html)
-        self.assertIn("audit.entries", html)
+        self.assertIn("audit.entries.slice(0, 10)", html)
         self.assertIn("e.reachable", html)
         self.assertIn("slo.slo", html)
         # Zero external CDN references (only SVG XML namespace in inline data URI)

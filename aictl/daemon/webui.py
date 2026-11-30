@@ -174,10 +174,9 @@ def render_dashboard_html(version: str = VERSION) -> str:
         kv("SLO compliant", sloOk ? "yes" : "no (" + violCount + " violations)") +
         kv("Metered entities", metering.total_entities || 0);
 
-      const rawAudit = Array.isArray(audit.entries)
-        ? audit.entries
-        : (Array.isArray(audit.events) ? audit.events : []);
-      const events = rawAudit.slice(-10).reverse();
+      const events = Array.isArray(audit.entries)
+        ? audit.entries.slice(0, 10)
+        : (Array.isArray(audit.events) ? audit.events.slice(-10).reverse() : []);
       document.getElementById("audit-box").innerHTML = events.length === 0
         ? '<p class="muted">No audit events recorded yet.</p>'
         : '<table><thead><tr><th>Time</th><th>Event</th><th>Resource</th><th>Outcome</th></tr></thead><tbody>' +
