@@ -92,6 +92,7 @@ class AIOSHandler(BaseHTTPRequestHandler):
         routes = {
             "": self._webui,
             "/ui": self._webui,
+            "/favicon.ico": self._favicon,
             "/v1/health": self._health,
             "/v1/node": self._node_status,
             "/v1/runtime": self._runtime_info,
@@ -573,11 +574,16 @@ class AIOSHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self' 'unsafe-inline'; connect-src 'self'",
+            "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
+
+    def _favicon(self) -> None:
+        """Return 204 No Content for /favicon.ico to avoid browser 404 console noise."""
+        self.send_response(204)
+        self.end_headers()
 
     def _metering_status(self) -> None:
         """Return token metering status and unified cost-reduction metrics."""

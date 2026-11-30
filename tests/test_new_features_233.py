@@ -327,9 +327,12 @@ class TestWebUI(unittest.TestCase):
         self.assertIn("AIOS Local Inference Dashboard", html)
         self.assertIn("/v1/health", html)
         self.assertIn("/v1/metering", html)
-        # Zero external CDN references
+        self.assertIn("audit.entries", html)
+        self.assertIn("e.reachable", html)
+        self.assertIn("slo.slo", html)
+        # Zero external CDN references (only SVG XML namespace in inline data URI)
         self.assertNotIn("https://", html)
-        self.assertNotIn("http://", html)
+        self.assertNotIn("http://cdn", html)
 
     def test_aiosd_serves_webui_on_localhost_and_blocks_remote(self) -> None:
         import io

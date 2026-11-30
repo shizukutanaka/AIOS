@@ -23,6 +23,7 @@ def render_dashboard_html(version: str = VERSION) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2338bdf8'/%3E%3C/svg%3E">
 <title>AIOS Local Dashboard ({ver})</title>
 <style>
   :root {{
@@ -156,17 +157,27 @@ def render_dashboard_html(version: str = VERSION) -> str:
       document.getElementById("engines-box").innerHTML = engList.length === 0
         ? '<p class="muted">No engines discovered.</p>'
         : '<table><thead><tr><th>Engine</th><th>Status</th><th>Endpoint</th></tr></thead><tbody>' +
-          engList.map(e => '<tr><td>' + esc(e.engine || e.name) + '</td><td>' +
-            '<span class="badge ' + (e.healthy ? 'ok' : 'err') + '">' + (e.healthy ? 'up' : 'down') + '</span></td><td>' +
-            esc(e.endpoint || '') + '</td></tr>').join('') + '</tbody></table>';
+          engList.map(e => {{
+            const isUp = Boolean(e.reachable || e.healthy);
+            const label = e.status || (isUp ? 'up' : 'down');
+            return '<tr><td>' + esc(e.engine || e.name) + '</td><td>' +
+              '<span class="badge ' + (isUp ? 'ok' : 'err') + '">' + esc(label) + '</span></td><td>' +
+              esc(e.endpoint || '') + '</td></tr>';
+          }}).join('') + '</tbody></table>';
 
       const modelList = Array.isArray(models.models) ? models.models : [];
+      const sloInfo = (slo && slo.slo) || slo || {{}};
+      const sloOk = sloInfo.compliant !== false;
+      const violCount = Array.isArray(sloInfo.violations) ? sloInfo.violations.length : 0;
       document.getElementById("slo-box").innerHTML =
         kv("Registered models", modelList.length) +
-        kv("SLO compliant", slo.compliant === false ? "no" : "yes") +
+        kv("SLO compliant", sloOk ? "yes" : "no (" + violCount + " violations)") +
         kv("Metered entities", metering.total_entities || 0);
 
-      const events = Array.isArray(audit.events) ? audit.events.slice(-10).reverse() : [];
+      const rawAudit = Array.isArray(audit.entries)
+        ? audit.entries
+        : (Array.isArray(audit.events) ? audit.events : []);
+      const events = rawAudit.slice(-10).reverse();
       document.getElementById("audit-box").innerHTML = events.length === 0
         ? '<p class="muted">No audit events recorded yet.</p>'
         : '<table><thead><tr><th>Time</th><th>Event</th><th>Resource</th><th>Outcome</th></tr></thead><tbody>' +
