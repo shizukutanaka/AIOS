@@ -50,8 +50,9 @@ class TestRestEndpointCount(unittest.TestCase):
         self.assertEqual(rest_endpoint_count(), 30)
 
     def test_excludes_the_prometheus_endpoint(self):
-        # The handler has 31 routes; /metrics serves text exposition, not the
-        # JSON REST API, so the documented 30 was right all along.
+        # /metrics serves text exposition rather than the JSON REST API; the
+        # same is true of the other non-/v1/ routes such as /ui, so subtract
+        # every non-REST route rather than assuming /metrics is the only one.
         import ast
 
         import aictl.daemon.aiosd as aiosd
@@ -65,8 +66,12 @@ class TestRestEndpointCount(unittest.TestCase):
             if isinstance(k, ast.Constant) and isinstance(k.value, str)
             and k.value.startswith("/")
         }
+        non_rest_routes = {
+            route for route in all_routes if not route.startswith("/v1/")
+        }
         self.assertIn("/metrics", all_routes)
-        self.assertEqual(len(all_routes) - 1, rest_endpoint_count())
+        self.assertIn("/metrics", non_rest_routes)
+        self.assertEqual(len(all_routes) - len(non_rest_routes), rest_endpoint_count())
 
     def test_counts_a_synthetic_handler(self):
         # Proves the reader works rather than that this repo happens to pass.
