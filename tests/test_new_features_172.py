@@ -55,6 +55,10 @@ class _EmbeddingStub:
     # guard_policy="off" so it's a no-op unless a test opts in.
     _check_guard = _H._check_guard
     _extract_request_text = _H._extract_request_text
+    # Pass 225's fair-share gate releases its ticket in _proxy_embedding's
+    # finally -- the stub needs the real release bound too so routed requests
+    # don't AttributeError; with no _fair_ticket set here it is a safe no-op.
+    _release_fair_share = _H._release_fair_share
 
     def __init__(self, store, body):
         self.store = store
