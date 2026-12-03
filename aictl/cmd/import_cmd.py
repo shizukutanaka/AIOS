@@ -57,6 +57,14 @@ def run(args: argparse.Namespace) -> int:
             print_json({"success": False, "error": str(e)})
         return 1
 
+    if not isinstance(bundle, dict):
+        msg = (f"invalid bundle: root must be a JSON object, "
+               f"got {type(bundle).__name__}")
+        err(msg)
+        if getattr(args, "json", False):
+            print_json({"success": False, "error": msg})
+        return 1
+
     version = bundle.get("export_version", "1")
     raw_stacks = bundle.get("stacks", [])
     raw_models = bundle.get("models", [])
@@ -68,6 +76,16 @@ def run(args: argparse.Namespace) -> int:
     stacks_imported = 0
     models_imported = 0
     warnings: list[str] = []
+
+    for section, value in (("stacks", raw_stacks), ("models", raw_models)):
+        if not isinstance(value, list):
+            warnings.append(
+                f"section '{section}' is {type(value).__name__}, not a list; skipped")
+
+    if not isinstance(raw_stacks, list):
+        raw_stacks = []
+    if not isinstance(raw_models, list):
+        raw_models = []
 
     # Forward-compatibility guard: a bundle from a newer aictl may use a schema
     # this version doesn't fully understand. Best-effort import still runs (the
@@ -83,6 +101,10 @@ def run(args: argparse.Namespace) -> int:
 
     if not skip_stacks:
         for d in raw_stacks:
+            if not isinstance(d, dict):
+                warnings.append(
+                    f"stack entry is {type(d).__name__}, not an object; skipped")
+                continue
             try:
                 entry = StackEntry(**{k: v for k, v in d.items()
                                       if k in StackEntry.__dataclass_fields__})
@@ -94,6 +116,10 @@ def run(args: argparse.Namespace) -> int:
 
     if not skip_models:
         for m in raw_models:
+            if not isinstance(m, dict):
+                warnings.append(
+                    f"model entry is {type(m).__name__}, not an object; skipped")
+                continue
             try:
                 if not dry:
                     store.register_model(
