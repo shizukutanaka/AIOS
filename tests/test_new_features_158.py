@@ -109,5 +109,65 @@ class TestMeteringLoadBucketsRoot(unittest.TestCase):
         self.assertEqual(loaded["teamX"].total_tokens, 15)
 
 
+class TestLoadConfigNumericTypes(unittest.TestCase):
+    def _write_config(self, payload):
+        d = Path(tempfile.mkdtemp())
+        (d / "config.json").write_text(json.dumps(payload))
+        return d
+
+    def test_numeric_strings_are_explicitly_converted(self):
+        from aictl.core.config import load_config
+        d = self._write_config({
+            "daemon": {"host": "127.0.0.1", "port": "7701"},
+            "slo": {"ttft_p95_ms": "501.5", "queue_depth_max": "101"},
+            "fallback": {"max_tokens": "1001", "timeout_s": "31"},
+            "fair_share_yield_ratio": "2.5",
+            "trust_policy": "enforce",
+        })
+        c = load_config(d)
+        self.assertEqual(c.daemon.port, 7701)
+        self.assertIs(type(c.daemon.port), int)
+        self.assertEqual(c.slo.ttft_p95_ms, 501.5)
+        self.assertIs(type(c.slo.ttft_p95_ms), float)
+        self.assertEqual(c.slo.queue_depth_max, 101)
+        self.assertIs(type(c.slo.queue_depth_max), int)
+        self.assertEqual(c.fallback.max_tokens, 1001)
+        self.assertIs(type(c.fallback.max_tokens), int)
+        self.assertEqual(c.fallback.timeout_s, 31)
+        self.assertIs(type(c.fallback.timeout_s), int)
+        self.assertEqual(c.fair_share_yield_ratio, 2.5)
+        self.assertIs(type(c.fair_share_yield_ratio), float)
+        self.assertEqual(c.trust_policy, "enforce")
+
+    def test_bool_is_rejected_for_numeric_fields(self):
+        from aictl.core.config import Config, load_config
+        d = self._write_config({"daemon": {"port": True}})
+        c = load_config(d)
+        self.assertEqual(c.daemon.port, Config().daemon.port)
+        self.assertIs(type(c.daemon.port), int)
+
+    def test_non_numeric_string_is_rejected_for_numeric_fields(self):
+        from aictl.core.config import Config, load_config
+        d = self._write_config({"slo": {"ttft_p95_ms": "fast"}})
+        c = load_config(d)
+        self.assertEqual(c.slo.ttft_p95_ms, Config().slo.ttft_p95_ms)
+        self.assertIs(type(c.slo.ttft_p95_ms), float)
+
+    def test_correctly_typed_numeric_config_still_loads(self):
+        from aictl.core.config import load_config
+        d = self._write_config({
+            "daemon": {"host": "127.0.0.1", "port": 7702},
+            "slo": {"ttft_p95_ms": 502.5, "queue_depth_max": 102},
+            "fallback": {"max_tokens": 1002, "timeout_s": 32},
+            "fair_share_window_seconds": 7200.0,
+        })
+        c = load_config(d)
+        self.assertEqual(c.daemon.port, 7702)
+        self.assertEqual(c.slo.ttft_p95_ms, 502.5)
+        self.assertEqual(c.slo.queue_depth_max, 102)
+        self.assertEqual(c.fallback.max_tokens, 1002)
+        self.assertEqual(c.fallback.timeout_s, 32)
+        self.assertEqual(c.fair_share_window_seconds, 7200.0)
+
 if __name__ == "__main__":
     unittest.main()

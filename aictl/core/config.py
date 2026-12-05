@@ -13,8 +13,9 @@ Stored in ~/.aios/config.json. Covers:
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
+from typing import Any, get_type_hints
 
 from aictl.core.state import resolve_state_dir
 from aictl.core.atomicio import atomic_write_text
@@ -164,6 +165,36 @@ class Config:
     log_level: str = "info"
 
 
+def _coerce_numeric_value(value: object, target: type[int] | type[float], key: str) -> int | float:
+    if isinstance(value, bool):
+        raise TypeError(f"{key} must be {target.__name__}, got bool")
+    if isinstance(value, target):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value) if target is int else float(value)
+        except ValueError as exc:
+            raise TypeError(f"{key} must be {target.__name__}, got {value!r}") from exc
+    if target is float and isinstance(value, int):
+        return float(value)
+    if target is int and isinstance(value, float) and value.is_integer():
+        return int(value)
+    raise TypeError(f"{key} must be {target.__name__}, got {type(value).__name__}")
+
+
+def _coerce_numeric_types(instance: Any, prefix: str = "") -> None:
+    hints = get_type_hints(type(instance))
+    for f in fields(instance):
+        key = f"{prefix}{f.name}"
+        value = getattr(instance, f.name)
+        if is_dataclass(value) and not isinstance(value, type):
+            _coerce_numeric_types(value, f"{key}.")
+            continue
+        target = hints.get(f.name)
+        if target is int or target is float:
+            setattr(instance, f.name, _coerce_numeric_value(value, target, key))
+
+
 def load_config(state_dir: Path | None = None) -> Config:
     """Load config from ~/.aios/config.json, or return defaults."""
     path = resolve_state_dir(state_dir) / "config.json"
@@ -241,6 +272,7 @@ def load_config(state_dir: Path | None = None) -> Config:
         c.model_cache_dir = data.get("model_cache_dir", c.model_cache_dir)
         c.log_level = data.get("log_level", c.log_level)
 
+        _coerce_numeric_types(c)
         return c
     except (json.JSONDecodeError, KeyError, OSError, AttributeError, TypeError):
         return Config()
