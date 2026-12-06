@@ -13,6 +13,7 @@ Stored in ~/.aios/config.json. Covers:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -164,6 +165,43 @@ class Config:
     log_level: str = "info"
 
 
+def _coerce(value, default):
+    """Type-guard a config value against its default's type.
+
+    Returns the value if it matches the default's type (with bool/int
+    disambiguation, since bool is a subclass of int) and is finite for
+    floats; otherwise returns the default. Unknown types pass through.
+    """
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else default
+    if isinstance(default, int):
+        return value if isinstance(value, int) and not isinstance(value, bool) else default
+    if isinstance(default, float):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return default
+        v = float(value)
+        return v if math.isfinite(v) else default
+    if isinstance(default, str):
+        return value if isinstance(value, str) else default
+    return value
+
+
+def _load_section(dc_cls, values):
+    """Build a dataclass section from a dict, dropping mistyped values.
+
+    A non-dict section degrades to defaults for that section only, leaving
+    the rest of the config intact.
+    """
+    if not isinstance(values, dict):
+        return dc_cls()
+    proto = dc_cls()
+    kwargs = {}
+    for k in dc_cls.__dataclass_fields__:
+        if k in values:
+            kwargs[k] = _coerce(values[k], getattr(proto, k))
+    return dc_cls(**kwargs)
+
+
 def load_config(state_dir: Path | None = None) -> Config:
     """Load config from ~/.aios/config.json, or return defaults."""
     path = resolve_state_dir(state_dir) / "config.json"
@@ -184,62 +222,19 @@ def load_config(state_dir: Path | None = None) -> Config:
         c = Config()
 
         if "engines" in data:
-            e = data["engines"]
-            c.engines = EngineEndpoints(
-                vllm=e.get("vllm", c.engines.vllm),
-                ollama=e.get("ollama", c.engines.ollama),
-                sglang=e.get("sglang", c.engines.sglang),
-                lmdeploy=e.get("lmdeploy", c.engines.lmdeploy),
-                tensorrt_llm=e.get("tensorrt_llm", c.engines.tensorrt_llm),
-                lm_studio=e.get("lm_studio", c.engines.lm_studio),
-            )
+            c.engines = _load_section(EngineEndpoints, data["engines"])
         if "slo" in data:
-            s = data["slo"]
-            c.slo = SLOConfig(**{k: s[k] for k in SLOConfig.__dataclass_fields__ if k in s})
+            c.slo = _load_section(SLOConfig, data["slo"])
         if "daemon" in data:
-            d = data["daemon"]
-            c.daemon = DaemonConfig(**{k: d[k] for k in DaemonConfig.__dataclass_fields__ if k in d})
+            c.daemon = _load_section(DaemonConfig, data["daemon"])
         if "fallback" in data:
-            fb = data["fallback"]
-            c.fallback = FallbackSettings(
-                **{k: fb[k] for k in FallbackSettings.__dataclass_fields__ if k in fb})
+            c.fallback = _load_section(FallbackSettings, data["fallback"])
 
-        c.trust_policy = data.get("trust_policy", c.trust_policy)
-        c.guard_policy = data.get("guard_policy", c.guard_policy)
-        c.guard_redact_output = data.get("guard_redact_output", c.guard_redact_output)
-        c.rag_screen_policy = data.get("rag_screen_policy", c.rag_screen_policy)
-        c.fair_share_policy = data.get("fair_share_policy", c.fair_share_policy)
-        c.fair_share_yield_ratio = data.get("fair_share_yield_ratio",
-                                            c.fair_share_yield_ratio)
-        c.fair_share_window_seconds = data.get("fair_share_window_seconds",
-                                               c.fair_share_window_seconds)
-        c.fair_share_queue_enabled = data.get("fair_share_queue_enabled",
-                                              c.fair_share_queue_enabled)
-        c.fair_share_queue_max_depth = data.get("fair_share_queue_max_depth",
-                                                c.fair_share_queue_max_depth)
-        c.fair_share_queue_timeout_seconds = data.get(
-            "fair_share_queue_timeout_seconds",
-            c.fair_share_queue_timeout_seconds,
-        )
-        c.fair_share_max_concurrent = data.get("fair_share_max_concurrent",
-                                               c.fair_share_max_concurrent)
-        c.partial_kv_reuse_enabled = data.get("partial_kv_reuse_enabled",
-                                              c.partial_kv_reuse_enabled)
-        c.guard_model_check_endpoint = data.get("guard_model_check_endpoint",
-                                                c.guard_model_check_endpoint)
-        c.guard_model_check_model = data.get("guard_model_check_model",
-                                             c.guard_model_check_model)
-        c.cache_similarity_floor = data.get("cache_similarity_floor", c.cache_similarity_floor)
-        c.route_knn_enabled = data.get("route_knn_enabled", c.route_knn_enabled)
-        c.route_knn_margin = data.get("route_knn_margin", c.route_knn_margin)
-        c.route_knn_k = data.get("route_knn_k", c.route_knn_k)
-        c.route_knn_min_agreement = data.get("route_knn_min_agreement", c.route_knn_min_agreement)
-        c.rerank_endpoint = data.get("rerank_endpoint", c.rerank_endpoint)
-        c.rerank_model = data.get("rerank_model", c.rerank_model)
-        c.quadlet_rootless = data.get("quadlet_rootless", c.quadlet_rootless)
-        c.default_recipe = data.get("default_recipe", c.default_recipe)
-        c.model_cache_dir = data.get("model_cache_dir", c.model_cache_dir)
-        c.log_level = data.get("log_level", c.log_level)
+        for k in Config.__dataclass_fields__:
+            if k in ("engines", "slo", "daemon", "fallback"):
+                continue
+            if k in data:
+                setattr(c, k, _coerce(data[k], getattr(c, k)))
 
         return c
     except (json.JSONDecodeError, KeyError, OSError, AttributeError, TypeError):
