@@ -287,7 +287,34 @@ def _load(state_dir: Any = None) -> dict[str, Any]:
             # Validate the root is an object: a list/scalar-rooted file parses
             # cleanly but then `db["jobs"]` raises, surfacing as "report a bug".
             if isinstance(data, dict):
-                return data
+                db = dict(data)
+                raw_jobs = db.get("jobs")
+                jobs: dict[str, dict[str, Any]] = {}
+                if isinstance(raw_jobs, dict):
+                    for name, job in raw_jobs.items():
+                        if not isinstance(job, dict):
+                            continue
+                        clean = dict(job)
+                        if not isinstance(clean.get("task"), str):
+                            clean["task"] = "embed"
+                        if not isinstance(clean.get("schedule"), str):
+                            clean["schedule"] = ""
+                        if not isinstance(clean.get("input"), str):
+                            clean["input"] = ""
+                        if not isinstance(clean.get("model"), str):
+                            clean["model"] = "auto"
+                        last_run = clean.get("last_run")
+                        if last_run is None or isinstance(last_run, bool) or not isinstance(last_run, (int, float)):
+                            clean["last_run"] = None
+                        if not isinstance(clean.get("last_status"), str):
+                            clean["last_status"] = "pending"
+                        runs = clean.get("runs", 0)
+                        if isinstance(runs, bool) or not isinstance(runs, int):
+                            runs = 0
+                        clean["runs"] = runs
+                        jobs[name] = clean
+                db["jobs"] = jobs
+                return db
         except Exception:
             pass  # best-effort; failure is non-critical
     return {"jobs": {}, "updated_at": time.time()}

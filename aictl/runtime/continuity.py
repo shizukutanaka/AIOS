@@ -263,12 +263,34 @@ class ContextContinuityEngine:
             return []
         try:
             data = json.loads(self._index_path.read_text())
-            return [ContextSnapshot(**{
-                k: v for k, v in item.items()
-                if k in ContextSnapshot.__dataclass_fields__
-            }) for item in data]
         except (json.JSONDecodeError, OSError):
             return []
+        if not isinstance(data, list):
+            return []
+        snapshots: list[ContextSnapshot] = []
+        numeric_fields = ("created_at", "size_bytes", "num_entries", "ttl_seconds")
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            if any(not isinstance(item.get(field), str)
+                   for field in ("snapshot_id", "engine", "model")):
+                continue
+            if any(field in item and
+                   (isinstance(item[field], bool) or not isinstance(item[field], (int, float)))
+                   for field in numeric_fields):
+                continue
+            if "metadata" in item and not isinstance(item["metadata"], dict):
+                continue
+            if "status" in item and not isinstance(item["status"], str):
+                continue
+            try:
+                snapshots.append(ContextSnapshot(**{
+                    k: v for k, v in item.items()
+                    if k in ContextSnapshot.__dataclass_fields__
+                }))
+            except (TypeError, ValueError):
+                continue
+        return snapshots
 
     def _save_index(self, snapshots: list[ContextSnapshot]) -> None:
         """Persist data to storage (atomic write via temp-file rename)."""

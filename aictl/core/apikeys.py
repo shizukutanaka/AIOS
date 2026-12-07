@@ -172,10 +172,34 @@ class KeyManager:
         if not self._keys_path.exists():
             return {}
         try:
-            data: dict[str, dict[str, Any]] = json.loads(self._keys_path.read_text())
-            return data
+            data = json.loads(self._keys_path.read_text())
         except (json.JSONDecodeError, OSError):
             return {}
+        if not isinstance(data, dict):
+            return {}
+        required = {"key_id", "key_hash", "name"}
+        integer_fields = {
+            "rate_limit_rpm", "rate_limit_tpm", "total_requests", "total_tokens",
+        }
+        numeric_fields = {"created_at", "expires_at"}
+        clean: dict[str, dict[str, Any]] = {}
+        for key_id, key_data in data.items():
+            if not isinstance(key_data, dict) or not required.issubset(key_data):
+                continue
+            if any(not isinstance(key_data.get(field), str) for field in required):
+                continue
+            if "active" in key_data and not isinstance(key_data["active"], bool):
+                continue
+            if any(field in key_data and
+                   (isinstance(key_data[field], bool) or not isinstance(key_data[field], int))
+                   for field in integer_fields):
+                continue
+            if any(field in key_data and
+                   (isinstance(key_data[field], bool) or not isinstance(key_data[field], (int, float)))
+                   for field in numeric_fields):
+                continue
+            clean[key_id] = key_data
+        return clean
 
     def _save_keys(self, keys: dict[str, dict[str, Any]]) -> None:
         """Persist data to storage."""

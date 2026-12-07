@@ -77,12 +77,29 @@ class LoRAManager:
     def list_bases(self) -> list[BaseModel]:
         """List bases."""
         data = self._load()
-        return [BaseModel(**v) for v in data.get("bases", {}).values()]
+        bases: list[BaseModel] = []
+        for value in data.get("bases", {}).values():
+            try:
+                bases.append(BaseModel(**{
+                    k: v for k, v in value.items()
+                    if k in BaseModel.__dataclass_fields__
+                }))
+            except (TypeError, ValueError):
+                continue
+        return bases
 
     def list_adapters(self, base_model: str = "") -> list[LoRAAdapter]:
         """List adapters."""
         data = self._load()
-        adapters = [LoRAAdapter(**v) for v in data.get("adapters", {}).values()]
+        adapters: list[LoRAAdapter] = []
+        for value in data.get("adapters", {}).values():
+            try:
+                adapters.append(LoRAAdapter(**{
+                    k: v for k, v in value.items()
+                    if k in LoRAAdapter.__dataclass_fields__
+                }))
+            except (TypeError, ValueError):
+                continue
         if base_model:
             adapters = [a for a in adapters if a.base_model == base_model]
         return adapters
@@ -138,10 +155,39 @@ class LoRAManager:
         if not self._path.exists():
             return {"bases": {}, "adapters": {}}
         try:
-            data: dict[str, Any] = json.loads(self._path.read_text())
-            return data
+            data = json.loads(self._path.read_text())
         except (json.JSONDecodeError, OSError):
             return {"bases": {}, "adapters": {}}
+        if not isinstance(data, dict):
+            return {"bases": {}, "adapters": {}}
+
+        cleaned: dict[str, dict[str, Any]] = {"bases": {}, "adapters": {}}
+        for section in ("bases", "adapters"):
+            entries = data.get(section)
+            if not isinstance(entries, dict):
+                continue
+            for name, value in entries.items():
+                if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+                    continue
+                if section == "bases":
+                    numeric_fields = ("vram_mb", "max_loras")
+                    loaded_on = value.get("loaded_on", [])
+                    if not isinstance(loaded_on, list) or any(not isinstance(v, str) for v in loaded_on):
+                        continue
+                else:
+                    numeric_fields = ("vram_overhead_mb", "rank", "traffic_weight")
+                    if not isinstance(value.get("base_model"), str):
+                        continue
+                    if "path" in value and not isinstance(value["path"], str):
+                        continue
+                    if "active" in value and not isinstance(value["active"], bool):
+                        continue
+                if any(field in value and
+                       (isinstance(value[field], bool) or not isinstance(value[field], (int, float)))
+                       for field in numeric_fields):
+                    continue
+                cleaned[section][name] = value
+        return cleaned
 
     def _save(self, data: dict[str, Any]) -> None:
         """Persist data to storage."""

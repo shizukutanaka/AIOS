@@ -201,7 +201,26 @@ class StateStore:
             return NodeState()
         try:
             d = json.loads(self._state_path.read_text())
-            return NodeState(**{k: v for k, v in d.items() if k in NodeState.__dataclass_fields__})
+            if not isinstance(d, dict):
+                return NodeState()
+            proto = NodeState()
+            values = {}
+            for key in NodeState.__dataclass_fields__:
+                if key not in d:
+                    continue
+                value = d[key]
+                default = getattr(proto, key)
+                if isinstance(default, str):
+                    if not isinstance(value, str):
+                        continue
+                elif isinstance(default, int):
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        continue
+                elif isinstance(default, float):
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        continue
+                values[key] = value
+            return NodeState(**values)
         except (json.JSONDecodeError, KeyError, TypeError):
             return NodeState()  # graceful fallback on corrupted state file
 
@@ -227,6 +246,16 @@ class StateStore:
         entries: list[StackEntry] = []
         for d in data if isinstance(data, list) else []:
             if not isinstance(d, dict):
+                continue
+            if not isinstance(d.get("name"), str) or not isinstance(d.get("file"), str):
+                continue
+            applied_at = d.get("applied_at", 0.0)
+            if isinstance(applied_at, bool) or not isinstance(applied_at, (int, float)):
+                continue
+            if "status" in d and not isinstance(d["status"], str):
+                continue
+            services = d.get("services", [])
+            if not isinstance(services, list) or any(not isinstance(svc, dict) for svc in services):
                 continue
             try:
                 entries.append(StackEntry(**{

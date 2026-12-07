@@ -124,16 +124,13 @@ def run_due_batch_jobs(state_dir: Path | None = None,
     now = now if now is not None else time.time()
     import json
     from aictl.core.atomicio import atomic_write_text
-    from aictl.cmd.batch import _execute_job
+    from aictl.cmd.batch import _execute_job, _load as load_batch_db
 
     path = _batch_db_path(state_dir)
     if not path.exists():
         return []
-    try:
-        db = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return []
-    if not isinstance(db, dict) or not isinstance(db.get("jobs"), dict):
+    db = load_batch_db(state_dir)
+    if not db.get("jobs"):
         return []
 
     results: list[dict[str, Any]] = []
@@ -183,6 +180,8 @@ def run_due_warmup(state_dir: Path | None = None,
         return None
 
     next_run = schedule.get("next_run", 0)
+    if isinstance(next_run, bool) or not isinstance(next_run, (int, float)):
+        return None
     if now < next_run:
         return None
 
@@ -190,6 +189,8 @@ def run_due_warmup(state_dir: Path | None = None,
     from aictl.runtime.warmup import WarmupManager
 
     top = schedule.get("top", 3)
+    if isinstance(top, bool) or not isinstance(top, int) or top < 1:
+        top = 3
     store = StateStore(state_dir)
     mgr = WarmupManager(store)
     candidates = mgr.get_warmup_candidates(top_n=top)
@@ -201,7 +202,8 @@ def run_due_warmup(state_dir: Path | None = None,
     # non-positive value would make next_run <= now forever, busy-firing the
     # warmup on every scheduler tick instead of respecting any interval.
     interval_secs = schedule.get("interval_secs", 3600)
-    if not isinstance(interval_secs, (int, float)) or interval_secs < MIN_SCHEDULE_INTERVAL_SECS:
+    if (isinstance(interval_secs, bool) or not isinstance(interval_secs, (int, float))
+            or interval_secs < MIN_SCHEDULE_INTERVAL_SECS):
         interval_secs = MIN_SCHEDULE_INTERVAL_SECS
     schedule["next_run"] = now + interval_secs
     schedule["last_run"] = now

@@ -310,13 +310,33 @@ class TokenMeter:
             # class as config.py/batch.py/etc.
             if not isinstance(data, dict):
                 return {}
-            return {
-                k: TokenBucket(**{
-                    key: val for key, val in v.items()
-                    if key in TokenBucket.__dataclass_fields__
-                })
-                for k, v in data.items() if isinstance(v, dict)
+            numeric_fields = {
+                "prompt_tokens", "completion_tokens", "total_tokens", "request_count",
+                "first_request_at", "last_request_at", "quota_tokens_per_day",
+                "quota_tokens_per_month", "quota_tokens_per_minute", "tokens_today",
+                "tokens_this_month", "tokens_this_minute", "minute_start",
             }
+            buckets: dict[str, TokenBucket] = {}
+            for k, v in data.items():
+                if not isinstance(v, dict) or not isinstance(v.get("entity_id"), str):
+                    continue
+                if "entity_type" in v and not isinstance(v["entity_type"], str):
+                    continue
+                if any(field in v and
+                       (isinstance(v[field], bool) or not isinstance(v[field], (int, float)))
+                       for field in numeric_fields):
+                    continue
+                if any(field in v and not isinstance(v[field], str)
+                       for field in ("today_date", "month_date")):
+                    continue
+                try:
+                    buckets[k] = TokenBucket(**{
+                        key: val for key, val in v.items()
+                        if key in TokenBucket.__dataclass_fields__
+                    })
+                except (TypeError, ValueError):
+                    continue
+            return buckets
         except (json.JSONDecodeError, OSError, AttributeError, TypeError):
             return {}
 

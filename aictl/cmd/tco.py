@@ -607,9 +607,18 @@ def _load_config() -> dict[str, Any]:
     if path.exists():
         try:
             cfg = json.loads(path.read_text())
-            for k, v in _DEFAULTS.items():
-                cfg.setdefault(k, v)
-            return cfg
+            if not isinstance(cfg, dict):
+                raise ValueError("TCO config root must be an object")
+            normalized = dict(cfg)
+            for key, default in _DEFAULTS.items():
+                value = normalized.get(key, default)
+                if isinstance(default, str):
+                    if not isinstance(value, str):
+                        value = default
+                elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                    value = default
+                normalized[key] = value
+            return normalized
         except Exception:
             pass  # best-effort; failure is non-critical
     return dict(_DEFAULTS)

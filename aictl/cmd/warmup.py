@@ -165,8 +165,14 @@ def run_schedule_status(args: argparse.Namespace) -> int:
     except (ValueError, OSError):
         print("Schedule file is corrupt.")
         return 1
+    if not isinstance(schedule, dict):
+        print("Schedule file is corrupt.")
+        return 1
 
     next_run = schedule.get("next_run", 0)
+    if isinstance(next_run, bool) or not isinstance(next_run, (int, float)):
+        print("Schedule file is corrupt.")
+        return 1
     now = _time.time()
     remaining = max(0, next_run - now)
     remaining_str = (f"{int(remaining//3600)}h {int((remaining%3600)//60)}m"

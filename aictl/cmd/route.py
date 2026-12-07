@@ -581,16 +581,28 @@ def run_cascade(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_cascade_stats() -> dict[str, int]:
+    stats = {"total_runs": 0, "escalations": 0}
+    try:
+        data = json.loads(_cascade_stats_path().read_text())
+    except Exception:
+        return stats
+    if not isinstance(data, dict):
+        return stats
+    for key in stats:
+        try:
+            stats[key] = int(data.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            pass
+    return stats
+
+
 def run_stats(args: argparse.Namespace) -> int:
     """Show cascade routing statistics from persistent counter file."""
-    stats: dict[str, int] = {"total_runs": 0, "escalations": 0}
-    try:
-        stats = json.loads(_cascade_stats_path().read_text())
-    except Exception:
-        pass  # file absent → all zeros
+    stats = _load_cascade_stats()
 
-    total = int(stats.get("total_runs", 0))
-    escalations = int(stats.get("escalations", 0))
+    total = stats["total_runs"]
+    escalations = stats["escalations"]
     direct = total - escalations
     rate = escalations / total if total > 0 else 0.0
 
@@ -677,15 +689,10 @@ def _record_cascade_stat(escalated: bool) -> None:
     try:
         path = _cascade_stats_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        stats: dict[str, int] = {"total_runs": 0, "escalations": 0}
-        if path.exists():
-            try:
-                stats = json.loads(path.read_text())
-            except Exception:
-                pass
-        stats["total_runs"] = int(stats.get("total_runs", 0)) + 1
+        stats = _load_cascade_stats()
+        stats["total_runs"] += 1
         if escalated:
-            stats["escalations"] = int(stats.get("escalations", 0)) + 1
+            stats["escalations"] += 1
         path.write_text(json.dumps(stats))
     except Exception:
         pass  # stats are advisory; never crash the main path
@@ -702,16 +709,22 @@ def _load_config() -> dict[str, Any]:
             # `{"medium": {"max_score": 60}}` without a "model", so the later
             # `cfg[tier]["model"]` raised KeyError — surfaced as a bogus
             # "Invalid input: model" for a perfectly valid prompt.
+            if not isinstance(cfg, dict):
+                raise ValueError("route config root must be an object")
+            normalized = dict(cfg)
             for tier, defaults in _DEFAULT_TIERS.items():
-                if not isinstance(cfg.get(tier), dict):
-                    cfg[tier] = dict(defaults)
-                else:
-                    for k, v in defaults.items():
-                        cfg[tier].setdefault(k, v)
-            return cfg
+                raw_tier = cfg.get(tier)
+                tier_cfg = dict(raw_tier) if isinstance(raw_tier, dict) else {}
+                if not isinstance(tier_cfg.get("model"), str) or not tier_cfg["model"]:
+                    tier_cfg["model"] = defaults["model"]
+                max_score = tier_cfg.get("max_score")
+                if isinstance(max_score, bool) or not isinstance(max_score, (int, float)):
+                    tier_cfg["max_score"] = defaults["max_score"]
+                normalized[tier] = tier_cfg
+            return normalized
         except Exception:
             pass  # best-effort; failure is non-critical
-    return dict(_DEFAULT_TIERS)
+    return {tier: dict(values) for tier, values in _DEFAULT_TIERS.items()}
 
 
 def _save_config(cfg: dict[str, Any]) -> None:

@@ -39,7 +39,7 @@ class WarmupManager:
         key = f"{engine}:{model}"
         if key in usage:
             rec = usage[key]
-            rec["count"] += 1
+            rec["count"] = rec.get("count", 0) + 1
             rec["last_used"] = time.time()
             if load_time_ms > 0:
                 old_avg = rec.get("avg_load_time_ms", 0)
@@ -152,10 +152,26 @@ class WarmupManager:
         if not self._usage_path.exists():
             return {}
         try:
-            data: dict[str, dict[str, Any]] = json.loads(self._usage_path.read_text())
-            return data
+            data = json.loads(self._usage_path.read_text())
         except (json.JSONDecodeError, OSError):
             return {}
+        if not isinstance(data, dict):
+            return {}
+        numeric_fields = ("count", "last_used", "avg_load_time_ms")
+        usage: dict[str, dict[str, Any]] = {}
+        for key, value in data.items():
+            if not isinstance(value, dict):
+                continue
+            if not isinstance(value.get("model"), str) or not isinstance(value.get("engine"), str):
+                continue
+            if any(field in value and
+                   (isinstance(value[field], bool) or not isinstance(value[field], (int, float)))
+                   for field in numeric_fields):
+                continue
+            if "count" in value and not isinstance(value["count"], int):
+                continue
+            usage[key] = value
+        return usage
 
     def _save_usage(self, usage: dict[str, dict[str, Any]]) -> None:
         """Persist data to storage."""
