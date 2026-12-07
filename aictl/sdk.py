@@ -44,6 +44,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Literal, overload
+
+from aictl.core.atomicio import atomic_write_text
 from aictl.core.state import resolve_state_dir
 
 
@@ -733,7 +735,7 @@ def _update_team_quota(tokens: int) -> None:
             qdata["teams"][team]["used_tokens"] = (
                 qdata["teams"][team].get("used_tokens", 0) + tokens
             )
-            qpath.write_text(json.dumps(qdata, indent=2, ensure_ascii=False))
+            atomic_write_text(qpath, json.dumps(qdata, indent=2, ensure_ascii=False))
     except Exception:
         pass  # best-effort; failure is non-critical
 
