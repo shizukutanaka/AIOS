@@ -62,7 +62,8 @@ class BaselineStore:
 
     def _load(self) -> dict[str, dict[str, Any]]:
         try:
-            return json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text())
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
 
