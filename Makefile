@@ -15,7 +15,7 @@ help:  ## Show this help
 
 # ── Python ──────────────────────────────────────
 
-test:  ## Run all 4298+ tests
+test:  ## Run all 4299+ tests
 	python3 -m unittest discover -s tests -q
 
 test-quick:  ## Run tests, quiet
