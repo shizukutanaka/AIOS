@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aictl.core.filelock import file_lock
 from aictl.core.state import resolve_state_dir
 
 
@@ -56,8 +57,19 @@ class AuditLog:
         path = self._current_file()
         line = json.dumps(asdict(entry), default=str) + "\n"
 
-        with open(path, "a") as f:
-            f.write(line)
+        data = line.encode("utf-8")
+        with file_lock(self.dir), open(path, "a+b", buffering=0) as f:
+            end = f.seek(0, 2)
+            if end:
+                f.seek(-1, 2)
+                if f.read(1) != b"\n":
+                    data = b"\n" + data
+            try:
+                if f.write(data) != len(data):
+                    raise OSError("short audit log write")
+            except OSError:
+                f.truncate(end)
+                raise
 
     def read(self, n: int = 50, event_filter: str = "") -> list[AuditEntry]:
         """Read the last N entries, optionally filtered by event type."""
