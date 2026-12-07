@@ -209,7 +209,25 @@ def _load() -> dict[str, Any]:
             data = json.loads(path.read_text())
             # A list/scalar-rooted file parses but then `db["teams"]` would raise.
             if isinstance(data, dict):
-                return data
+                db = dict(data)
+                raw_teams = db.get("teams")
+                teams: dict[str, dict[str, Any]] = {}
+                if isinstance(raw_teams, dict):
+                    for name, team in raw_teams.items():
+                        if not isinstance(team, dict):
+                            continue
+                        limit = team.get("tokens_per_month")
+                        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
+                            continue
+                        clean = dict(team)
+                        used = clean.get("used_tokens", 0)
+                        if isinstance(used, bool) or not isinstance(used, (int, float)):
+                            clean["used_tokens"] = 0
+                        if not isinstance(clean.get("priority"), str):
+                            clean["priority"] = "normal"
+                        teams[name] = clean
+                db["teams"] = teams
+                return db
         except Exception:
             pass  # best-effort; failure is non-critical
     return {"teams": {}, "updated_at": time.time()}

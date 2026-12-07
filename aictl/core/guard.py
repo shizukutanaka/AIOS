@@ -607,10 +607,13 @@ def _record_redaction_stat(n_redacted: int, state_dir: Any = None) -> None:
             try:
                 loaded = json.loads(path.read_text())
                 if isinstance(loaded, dict):
-                    stats = loaded
+                    try:
+                        stats["total_redactions"] = int(loaded.get("total_redactions", 0) or 0)
+                    except (TypeError, ValueError):
+                        stats["total_redactions"] = 0
             except (json.JSONDecodeError, OSError):
                 pass
-        stats["total_redactions"] = int(stats.get("total_redactions", 0)) + n_redacted
+        stats["total_redactions"] += n_redacted
         atomic_write_text(path, json.dumps(stats))
     except Exception:
         pass  # advisory only; must never break the caller's real scan

@@ -53,14 +53,41 @@ class NodeManager:
         """Load cluster."""
         if not self._cluster_path.exists():
             return ClusterState()
-        data = json.loads(self._cluster_path.read_text())
+        try:
+            data = json.loads(self._cluster_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return ClusterState()
+        if not isinstance(data, dict):
+            return ClusterState()
         cs = ClusterState(
-            mode=data.get("mode", "local"),
-            leader_id=data.get("leader_id", ""),
-            join_token=data.get("join_token", ""),
+            mode=data.get("mode") if isinstance(data.get("mode"), str) else "local",
+            leader_id=data.get("leader_id") if isinstance(data.get("leader_id"), str) else "",
+            join_token=data.get("join_token") if isinstance(data.get("join_token"), str) else "",
         )
-        for p in data.get("peers", []):
-            cs.peers.append(PeerNode(**{k: v for k, v in p.items() if k in PeerNode.__dataclass_fields__}))
+        peers = data.get("peers", [])
+        if not isinstance(peers, list):
+            return cs
+        numeric_fields = ("port", "paired_at", "last_seen")
+        for peer_data in peers:
+            if not isinstance(peer_data, dict):
+                continue
+            if any(not isinstance(peer_data.get(field), str)
+                   for field in ("node_id", "hostname", "address")):
+                continue
+            if any(field in peer_data and
+                   (isinstance(peer_data[field], bool) or not isinstance(peer_data[field], (int, float)))
+                   for field in numeric_fields):
+                continue
+            if any(field in peer_data and not isinstance(peer_data[field], str)
+                   for field in ("role", "status")):
+                continue
+            try:
+                cs.peers.append(PeerNode(**{
+                    k: v for k, v in peer_data.items()
+                    if k in PeerNode.__dataclass_fields__
+                }))
+            except (TypeError, ValueError):
+                continue
         return cs
 
     def save_cluster(self, cs: ClusterState) -> None:

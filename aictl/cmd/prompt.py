@@ -401,7 +401,37 @@ def _load() -> dict[str, Any]:
             data = json.loads(path.read_text(encoding="utf-8"))
             # A list/scalar-rooted file parses but then `db[name]` would raise.
             if isinstance(data, dict):
-                return data
+                db: dict[str, dict[str, Any]] = {}
+                for name, entry in data.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    clean = dict(entry)
+                    if not isinstance(clean.get("name"), str):
+                        clean["name"] = name
+                    for field in ("model", "use_case", "owner"):
+                        if not isinstance(clean.get(field), str):
+                            clean[field] = ""
+                    raw_versions = clean.get("versions")
+                    versions: list[dict[str, Any]] = []
+                    if isinstance(raw_versions, list):
+                        for version in raw_versions:
+                            if not isinstance(version, dict):
+                                continue
+                            if not isinstance(version.get("text"), str):
+                                continue
+                            version_number = version.get("version")
+                            if isinstance(version_number, bool) or not isinstance(version_number, int):
+                                continue
+                            clean_version = dict(version)
+                            created_at = clean_version.get("created_at", 0)
+                            if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+                                clean_version["created_at"] = 0
+                            if not isinstance(clean_version.get("created_at_str"), str):
+                                clean_version["created_at_str"] = ""
+                            versions.append(clean_version)
+                    clean["versions"] = versions
+                    db[name] = clean
+                return db
         except Exception:
             pass  # best-effort; failure is non-critical
     return {}

@@ -167,7 +167,12 @@ def _check_api_keys(store: StateStore) -> SecurityFinding | None:
     import json
     try:
         keys = json.loads(keys_path.read_text())
-        inactive = [k for k, v in keys.items() if not v.get("active", True)]
+        if not isinstance(keys, dict):
+            return None
+        inactive = [
+            k for k, v in keys.items()
+            if isinstance(v, dict) and not v.get("active", True)
+        ]
         if len(inactive) > len(keys) // 2:
             return SecurityFinding(
                 severity="low", category="auth",
@@ -200,6 +205,8 @@ def _check_trust_policy(store: StateStore) -> SecurityFinding | None:
         import json
         try:
             config = json.loads(config_path.read_text())
+            if not isinstance(config, dict):
+                return None
             # config.json persists this as a flat key (see core/config.py),
             # not a nested {"trust": {"policy": ...}} object.
             policy = config.get("trust_policy", "warn")
@@ -222,7 +229,10 @@ def _check_network_exposure(store: StateStore) -> SecurityFinding | None:
         import json
         try:
             config = json.loads(config_path.read_text())
-            host = config.get("daemon", {}).get("host", "127.0.0.1")
+            if not isinstance(config, dict):
+                return None
+            daemon = config.get("daemon", {})
+            host = daemon.get("host", "127.0.0.1") if isinstance(daemon, dict) else "127.0.0.1"
             if host == "0.0.0.0":
                 return SecurityFinding(
                     severity="high", category="network",

@@ -220,7 +220,29 @@ def load_registry(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+
+    registry: dict[str, Any] = {}
+    for tenant_id, record in data.items():
+        if not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"]:
+            continue
+        clean = dict(record)
+        if not isinstance(clean.get("name"), str):
+            clean["name"] = clean["id"]
+        if not isinstance(clean.get("tenant_class"), str):
+            clean["tenant_class"] = "standard"
+        created_at = clean.get("created_at", 0)
+        if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+            clean["created_at"] = 0
+        if "api_key_ids" in clean:
+            key_ids = clean.get("api_key_ids")
+            clean["api_key_ids"] = (
+                [key_id for key_id in key_ids if isinstance(key_id, str)]
+                if isinstance(key_ids, list) else []
+            )
+        registry[tenant_id] = clean
+    return registry
 
 
 def find_tenant_by_key_id(state_dir: Path | None, key_id: str) -> dict[str, Any] | None:
