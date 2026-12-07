@@ -9,7 +9,7 @@ import argparse
 
 from aictl.core.output import ok, err, print_json, print_table
 from aictl.core.state import StateStore
-from aictl.core.snapshots import SnapshotManager
+from aictl.core.snapshots import SnapshotManager, read_snapshot_file
 from aictl.core.argtypes import nonneg_int
 
 
@@ -166,9 +166,14 @@ def run_diff(args: argparse.Namespace) -> int:
         err(f"Snapshot not found: {args.id_b}")
         return 1
 
-    import json
-    a = json.loads(snap_a.read_text())
-    b = json.loads(snap_b.read_text())
+    a, a_problems = read_snapshot_file(snap_a)
+    b, b_problems = read_snapshot_file(snap_b)
+    if a is None or not isinstance(a, dict):
+        err(a_problems[0] if a_problems else f"Cannot read snapshot: {args.id_a}")
+        return 1
+    if b is None or not isinstance(b, dict):
+        err(b_problems[0] if b_problems else f"Cannot read snapshot: {args.id_b}")
+        return 1
 
     if getattr(args, "json", False):
         print_json({"a": args.id_a, "b": args.id_b, "diff": _compute_diff(a, b)})
@@ -192,14 +197,24 @@ def _compute_diff(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     diffs = []
     if a.get("version") != b.get("version"):
         diffs.append(f"Version: {a.get('version')} \u2192 {b.get('version')}")
-    a_stacks = {s.get("name") for s in a.get("stacks", []) if s.get("name")}
-    b_stacks = {s.get("name") for s in b.get("stacks", []) if s.get("name")}
+
+    def stack_names(doc: dict[str, Any]) -> set[str]:
+        stacks = doc.get("stacks", [])
+        if not isinstance(stacks, list):
+            return set()
+        return {s.get("name") for s in stacks
+                if isinstance(s, dict) and s.get("name")}
+
+    a_stacks = stack_names(a)
+    b_stacks = stack_names(b)
     for s in a_stacks - b_stacks:
         diffs.append(f"Stack removed: {s}")
     for s in b_stacks - a_stacks:
         diffs.append(f"Stack added: {s}")
-    a_models = len(a.get("models", []))
-    b_models = len(b.get("models", []))
+    a_models_raw = a.get("models", [])
+    b_models_raw = b.get("models", [])
+    a_models = len(a_models_raw) if isinstance(a_models_raw, list) else 0
+    b_models = len(b_models_raw) if isinstance(b_models_raw, list) else 0
     if a_models != b_models:
         diffs.append(f"Models: {a_models} \u2192 {b_models}")
     return diffs
@@ -219,10 +234,9 @@ def run_export(args: argparse.Namespace) -> int:
         err(f"Snapshot not found: {args.id}")
         return 1
 
-    try:
-        data = _json.loads(snap_path.read_text())
-    except (OSError, _json.JSONDecodeError) as e:
-        err(f"Cannot read snapshot: {e}")
+    data, problems = read_snapshot_file(snap_path)
+    if data is None or not isinstance(data, dict):
+        err(problems[0] if problems else "Cannot read snapshot")
         return 1
 
     snap_id = data.get("snapshot_id", snap_path.stem)
@@ -240,14 +254,15 @@ def run_export(args: argparse.Namespace) -> int:
         return 0
 
     ok(f"Snapshot exported to {out_path}")
-    print(f"  stacks : {len(data.get('stacks', []))}")
-    print(f"  models : {len(data.get('models', []))}")
+    stacks = data.get("stacks", [])
+    models = data.get("models", [])
+    print(f"  stacks : {len(stacks) if isinstance(stacks, list) else 0}")
+    print(f"  models : {len(models) if isinstance(models, list) else 0}")
     return 0
 
 
 def run_validate(args: argparse.Namespace) -> int:
     """Validate a snapshot's integrity and version compatibility."""
-    import json as _json
     from aictl import __version__
     store = StateStore(getattr(args, "state_dir", None))
     mgr = SnapshotManager(store)
@@ -261,41 +276,39 @@ def run_validate(args: argparse.Namespace) -> int:
         err(f"Snapshot not found: {args.id}")
         return 1
 
-    try:
-        data = _json.loads(snap_path.read_text())
-    except (OSError, _json.JSONDecodeError) as e:
-        err(f"Cannot read snapshot: {e}")
+    data, problems = read_snapshot_file(snap_path)
+    if data is None:
+        msg = problems[0] if problems else "Cannot read snapshot"
+        if getattr(args, "json", False):
+            print_json({"valid": False, "snapshot_id": args.id, "error": msg})
+            return 1
+        err(msg)
         return 1
 
-    problems: list[str] = []
-    required = ["snapshot_id", "created_at", "version", "stacks", "models"]
-    for field_name in required:
-        if field_name not in data:
-            problems.append(f"Missing required field: {field_name!r}")
-
-    snap_ver = data.get("version", "")
+    is_object = isinstance(data, dict)
+    snap_ver = data.get("version", "") if is_object else ""
     if snap_ver and snap_ver != __version__:
         problems.append(f"Version mismatch: snapshot={snap_ver}, current={__version__}")
 
-    if not isinstance(data.get("stacks", []), list):
-        problems.append("Field 'stacks' must be a list")
-    if not isinstance(data.get("models", []), list):
-        problems.append("Field 'models' must be a list")
-
     valid = len(problems) == 0
+    stacks = data.get("stacks", []) if is_object else []
+    models = data.get("models", []) if is_object else []
+    stack_count = len(stacks) if isinstance(stacks, list) else 0
+    model_count = len(models) if isinstance(models, list) else 0
+    snapshot_id = data.get("snapshot_id", args.id) if is_object else args.id
 
     if getattr(args, "json", False):
         print_json({
-            "valid": valid, "snapshot_id": data.get("snapshot_id", args.id),
+            "valid": valid, "snapshot_id": snapshot_id,
             "version": snap_ver, "problems": problems,
-            "stacks": len(data.get("stacks", [])),
-            "models": len(data.get("models", [])),
+            "stacks": stack_count,
+            "models": model_count,
         })
         return 0 if valid else 1
 
     if valid:
         ok(f"Snapshot {args.id} is valid (version={snap_ver})")
-        print(f"  stacks: {len(data.get('stacks', []))}, models: {len(data.get('models', []))}")
+        print(f"  stacks: {stack_count}, models: {model_count}")
     else:
         err(f"Snapshot {args.id} has {len(problems)} problem(s):")
         for p in problems:
@@ -369,10 +382,12 @@ def run_import(args: argparse.Namespace) -> int:
         err(f"File not found: {args.file}")
         return 1
 
-    try:
-        data = _json.loads(file_path.read_text())
-    except (OSError, _json.JSONDecodeError) as e:
-        err(f"Cannot parse {args.file}: {e}")
+    data, problems = read_snapshot_file(file_path)
+    if data is None:
+        err(f"Cannot parse {args.file}: {problems[0] if problems else 'read failed'}")
+        return 1
+    if problems:
+        err("Invalid snapshot: " + "; ".join(problems))
         return 1
 
     snap_id = data.get("snapshot_id")
@@ -393,7 +408,8 @@ def run_import(args: argparse.Namespace) -> int:
     dest = mgr.snap_dir / f"{snap_id}.json"
 
     try:
-        dest.write_text(_json.dumps(data, indent=2))
+        from aictl.core.atomicio import atomic_write_text
+        atomic_write_text(dest, _json.dumps(data, indent=2))
     except OSError as e:
         err(f"Cannot write snapshot: {e}")
         return 1
