@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
+from aictl.core.filelock import file_lock
+
 
 @dataclass
 class TokenBucket:
@@ -172,8 +174,19 @@ class TokenMeter:
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             total_tokens=total, latency_ms=latency_ms,
         )
-        with open(self._log_path, "a") as f:
-            f.write(json.dumps(asdict(record)) + "\n")
+        data = (json.dumps(asdict(record)) + "\n").encode("utf-8")
+        with file_lock(self._log_path), open(self._log_path, "a+b", buffering=0) as f:
+            end = f.seek(0, 2)
+            if end:
+                f.seek(-1, 2)
+                if f.read(1) != b"\n":
+                    data = b"\n" + data
+            try:
+                if f.write(data) != len(data):
+                    raise OSError("short metering log write")
+            except OSError:
+                f.truncate(end)
+                raise
 
         return True
 
