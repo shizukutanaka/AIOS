@@ -54,44 +54,47 @@ class AuditLog:
 
     def write(self, entry: AuditEntry) -> None:
         """Write."""
-        path = self._current_file()
         line = json.dumps(asdict(entry), default=str) + "\n"
 
         data = line.encode("utf-8")
-        with file_lock(self.dir), open(path, "a+b", buffering=0) as f:
-            end = f.seek(0, 2)
-            if end:
-                f.seek(-1, 2)
-                if f.read(1) != b"\n":
-                    data = b"\n" + data
-            try:
-                if f.write(data) != len(data):
-                    raise OSError("short audit log write")
-            except OSError:
-                f.truncate(end)
-                raise
+        with file_lock(self.dir):
+            path = self._current_file()
+            with open(path, "a+b", buffering=0) as f:
+                end = f.seek(0, 2)
+                if end:
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        data = b"\n" + data
+                try:
+                    if f.write(data) != len(data):
+                        raise OSError("short audit log write")
+                except OSError:
+                    f.truncate(end)
+                    raise
 
     def read(self, n: int = 50, event_filter: str = "") -> list[AuditEntry]:
         """Read the last N entries, optionally filtered by event type."""
         entries: list[AuditEntry] = []
-        for path in sorted(self.dir.glob("audit-*.jsonl"), reverse=True):
-            try:
-                lines = path.read_text().strip().splitlines()
-                for line in reversed(lines):
-                    try:
-                        data = json.loads(line)
-                        if event_filter and data.get("event", "") != event_filter:
-                            continue
-                        entries.append(AuditEntry(**{
-                            k: v for k, v in data.items()
-                            if k in AuditEntry.__dataclass_fields__
-                        }))
-                        if len(entries) >= n:
-                            return entries
-                    except (json.JSONDecodeError, TypeError):
-                        pass  # best-effort; failure is non-critical
-            except OSError:
-                pass  # best-effort; failure is non-critical
+        with file_lock(self.dir):
+            for path in sorted(self.dir.glob("audit-*.jsonl"),
+                               key=self._read_order_key, reverse=True):
+                try:
+                    lines = path.read_text().strip().splitlines()
+                    for line in reversed(lines):
+                        try:
+                            data = json.loads(line)
+                            if event_filter and data.get("event", "") != event_filter:
+                                continue
+                            entries.append(AuditEntry(**{
+                                k: v for k, v in data.items()
+                                if k in AuditEntry.__dataclass_fields__
+                            }))
+                            if len(entries) >= n:
+                                return entries
+                        except (json.JSONDecodeError, TypeError):
+                            pass  # best-effort; failure is non-critical
+                except OSError:
+                    pass  # best-effort; failure is non-critical
         return entries
 
     def _current_file(self) -> Path:
@@ -100,11 +103,48 @@ class AuditLog:
         path = self.dir / f"audit-{date}.jsonl"
 
         # Rotate if too large
-        if path.exists() and path.stat().st_size > self.MAX_SIZE:
-            ts = int(time.time())
-            path = self.dir / f"audit-{date}-{ts}.jsonl"
+        try:
+            if path.exists() and path.stat().st_size > self.MAX_SIZE:
+                try:
+                    path.rename(self._next_rotated_file(date))
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            pass
 
         return path
+
+    def _next_rotated_file(self, date: str) -> Path:
+        prefix = f"audit-{date}-"
+        highest = 0
+        for existing in self.dir.glob(f"{prefix}*.jsonl"):
+            sequence = existing.name[len(prefix):-len(".jsonl")]
+            if sequence.isdigit():
+                highest = max(highest, int(sequence))
+        sequence = max(int(time.time()), highest + 1)
+        path = self.dir / f"{prefix}{sequence}.jsonl"
+        while path.exists():
+            sequence += 1
+            path = self.dir / f"{prefix}{sequence}.jsonl"
+        return path
+
+    @staticmethod
+    def _read_order_key(path: Path) -> tuple[int, str, int, int]:
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        stem = path.name[len("audit-"):-len(".jsonl")]
+        parts = stem.split("-")
+        if len(parts) < 3:
+            return (mtime_ns, "", 0, 0)
+        date = "-".join(parts[:3])
+        if len(parts) == 3:
+            return (mtime_ns, date, 1, 0)
+        sequence = 0
+        if len(parts) == 4 and parts[3].isdigit():
+            sequence = int(parts[3])
+        return (mtime_ns, date, 0, sequence)
 
 
 # Convenience functions
