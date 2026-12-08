@@ -227,10 +227,63 @@ def _is_finite_number(value: Any) -> bool:
         return False
 
 
+def _matches_config_type(value: Any, default: Any) -> bool:
+    """Whether value has the JSON shape load_config preserves for default."""
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, int):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if isinstance(default, float):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, str):
+        return isinstance(value, str)
+    return True
+
+
+def _expected_config_type(default: Any) -> str:
+    if isinstance(default, bool):
+        return "a boolean"
+    if isinstance(default, int):
+        return "an integer"
+    if isinstance(default, float):
+        return "a number"
+    if isinstance(default, str):
+        return "a string"
+    return type(default).__name__
+
+
+def _config_type_problems(config: Config) -> list[str]:
+    """Type-check every scalar against the shape load_config round-trips."""
+    problems: list[str] = []
+    defaults = Config()
+    section_names = ("engines", "slo", "daemon", "fallback")
+
+    def check(value: Any, default: Any, label: str) -> None:
+        if not _matches_config_type(value, default):
+            problems.append(
+                f"{label} must be {_expected_config_type(default)}, got {value!r}")
+
+    for section_name in section_names:
+        section = getattr(config, section_name)
+        default_section = getattr(defaults, section_name)
+        for field_name in section.__dataclass_fields__:
+            check(getattr(section, field_name),
+                  getattr(default_section, field_name),
+                  f"{section_name}.{field_name}")
+
+    for field_name in Config.__dataclass_fields__:
+        if field_name in section_names:
+            continue
+        check(getattr(config, field_name), getattr(defaults, field_name), field_name)
+    return problems
+
+
 def _validate_config(config: Any) -> list[str]:
     """Return a list of validation problems for the config (empty = valid)."""
     from dataclasses import asdict
-    problems: list[str] = []
+    problems: list[str] = _config_type_problems(config)
+    if problems:
+        return problems
     d = asdict(config)
 
     # Non-finite floats are valid Python conversions and valid input to
