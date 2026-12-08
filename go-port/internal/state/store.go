@@ -71,6 +71,42 @@ func (s *Store) IsInitialized() bool {
 	return err == nil
 }
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
 // SaveNode writes node state to state.json.
 func (s *Store) SaveNode(ns *NodeState) error {
 	if ns.InitializedAt == 0 {
@@ -80,7 +116,7 @@ func (s *Store) SaveNode(ns *NodeState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.Dir, "state.json"), data, 0644)
+	return writeFileAtomic(filepath.Join(s.Dir, "state.json"), data, 0644)
 }
 
 // decodeJSONDocument decodes one JSON value while preserving numeric literals.
@@ -173,7 +209,7 @@ func (s *Store) SaveStacks(stacks []StackEntry) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.Dir, "stacks.json"), data, 0644)
+	return writeFileAtomic(filepath.Join(s.Dir, "stacks.json"), data, 0644)
 }
 
 // LoadStacks reads the stack list from stacks.json.
