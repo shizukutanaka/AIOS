@@ -826,9 +826,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             if self.store:
                 spans_path = self.store.dir / "genai_spans.jsonl"
-                with open(spans_path, "a") as f:
-                    from dataclasses import asdict
-                    f.write(json.dumps(asdict(span)) + "\n")
+                from dataclasses import asdict
+                from aictl.core.filelock import file_lock
+                data = (json.dumps(asdict(span)) + "\n").encode("utf-8")
+                with file_lock(spans_path), open(spans_path, "a+b", buffering=0) as f:
+                    end = f.seek(0, 2)
+                    if end:
+                        f.seek(-1, 2)
+                        if f.read(1) != b"\n":
+                            data = b"\n" + data
+                    try:
+                        if f.write(data) != len(data):
+                            raise OSError("short GenAI span log write")
+                    except OSError:
+                        f.truncate(end)
+                        raise
         except Exception:
             pass  # best-effort; failure is non-critical
 
