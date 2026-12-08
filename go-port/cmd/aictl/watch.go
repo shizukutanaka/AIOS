@@ -40,16 +40,26 @@ func cmdSecuritySecrets() *cobra.Command {
 				paths = []string{"."}
 			}
 			var items []secretscan.ScanItem
+			skipped := make([]skippedScanFile, 0)
 			for _, p := range paths {
-				found, err := collectTextFiles(p)
+				collection, err := collectTextFilesDetailed(p)
 				if err != nil {
 					return err
 				}
-				items = append(items, found...)
+				items = append(items, collection.Items...)
+				skipped = append(skipped, collection.Skipped...)
 			}
 			result := secretscan.New().ScanBatch(items)
 			if jsonFlag {
-				if err := printJSON(result); err != nil {
+				if err := printJSON(map[string]interface{}{
+					"by_source":     result.BySource,
+					"source_order":  result.SourceOrder,
+					"total":         result.Total,
+					"by_severity":   result.BySeverity,
+					"scanned_files": len(items),
+					"skipped":       skipped,
+					"skipped_count": len(skipped),
+				}); err != nil {
 					return err
 				}
 			} else {
@@ -58,54 +68,98 @@ func cmdSecuritySecrets() *cobra.Command {
 						fmt.Println("  " + secretscan.FormatSummary(f))
 					}
 				}
+				if len(skipped) > 0 {
+					fmt.Printf("\nSkipped %d file(s):\n", len(skipped))
+					for _, s := range skipped {
+						fmt.Printf("  %s: %s\n", s.Source, s.Reason)
+					}
+				}
 				fmt.Printf("\nScanned %d file(s): %d potential secret(s)\n", len(items), result.Total)
 			}
+			unreadable := 0
+			for _, s := range skipped {
+				if strings.HasPrefix(s.Reason, "unreadable:") {
+					unreadable++
+				}
+			}
 			if result.Total > 0 {
+				if unreadable > 0 {
+					return fmt.Errorf("found %d potential secret(s); scan incomplete: %d file(s) unreadable", result.Total, unreadable)
+				}
 				return fmt.Errorf("found %d potential secret(s)", result.Total)
+			}
+			if unreadable > 0 {
+				return fmt.Errorf("scan incomplete: %d file(s) unreadable", unreadable)
 			}
 			return nil
 		},
 	}
 }
 
+type skippedScanFile struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+}
+
+type scanCollection struct {
+	Items   []secretscan.ScanItem
+	Skipped []skippedScanFile
+}
+
 // collectTextFiles reads one file, or walks a directory, returning
 // scannable text files. VCS internals, oversized files and files that
 // look binary are skipped.
 func collectTextFiles(root string) ([]secretscan.ScanItem, error) {
+	collection, err := collectTextFilesDetailed(root)
+	return collection.Items, err
+}
+
+func collectTextFilesDetailed(root string) (scanCollection, error) {
+	var collection scanCollection
+	skip := func(path, reason string) {
+		collection.Skipped = append(collection.Skipped, skippedScanFile{Source: path, Reason: reason})
+	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, err
+		if os.IsNotExist(err) {
+			return collection, err
+		}
+		skip(root, fmt.Sprintf("unreadable: %v", err))
+		return collection, nil
 	}
-	var items []secretscan.ScanItem
 	add := func(path string) error {
 		fileInfo, err := os.Stat(path)
 		if err != nil {
-			return err
+			skip(path, fmt.Sprintf("unreadable: %v", err))
+			return nil
 		}
 		if !fileInfo.Mode().IsRegular() {
 			return fmt.Errorf("%s is not a regular file", path)
 		}
 		if fileInfo.Size() > 1<<20 {
+			skip(path, fmt.Sprintf("oversized: %d bytes exceeds %d byte limit", fileInfo.Size(), 1<<20))
 			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			skip(path, fmt.Sprintf("unreadable: %v", err))
+			return nil
 		}
 		if strings.ContainsRune(string(data), '\x00') {
 			return nil // binary
 		}
-		items = append(items, secretscan.ScanItem{Source: path, Text: string(data)})
+		collection.Items = append(collection.Items, secretscan.ScanItem{Source: path, Text: string(data)})
 		return nil
 	}
 	if !info.IsDir() {
 		if err := add(root); err != nil {
-			return nil, err
+			return collection, err
 		}
-		return items, nil
+		return collection, nil
 	}
-	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			skip(path, fmt.Sprintf("unreadable: %v", walkErr))
 			return nil
 		}
 		if d.IsDir() {
@@ -117,7 +171,7 @@ func collectTextFiles(root string) ([]secretscan.ScanItem, error) {
 		_ = add(path)
 		return nil
 	})
-	return items, err
+	return collection, err
 }
 
 // ── security gha ────────────────────────────────────────
