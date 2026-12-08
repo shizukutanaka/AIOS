@@ -7,9 +7,14 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -78,22 +83,93 @@ func (s *Store) SaveNode(ns *NodeState) error {
 	return os.WriteFile(filepath.Join(s.Dir, "state.json"), data, 0644)
 }
 
+// decodeJSONDocument decodes one JSON value while preserving numeric literals.
+func decodeJSONDocument(data []byte) (interface{}, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var value interface{}
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("json: multiple top-level values")
+		}
+		return nil, err
+	}
+	return value, nil
+}
+
+func jsonNumberFloat(value interface{}) (float64, bool) {
+	n, ok := value.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	f, err := n.Float64()
+	return f, err == nil
+}
+
+func jsonNumberInt(value interface{}) (int, bool) {
+	n, ok := value.(json.Number)
+	if !ok || strings.ContainsAny(n.String(), ".eE") {
+		return 0, false
+	}
+	i, err := strconv.Atoi(n.String())
+	return i, err == nil
+}
+
 // LoadNode reads node state from state.json.
 func (s *Store) LoadNode() (*NodeState, error) {
 	data, err := os.ReadFile(filepath.Join(s.Dir, "state.json"))
 	if err != nil {
 		return &NodeState{}, nil // Return empty if not found
 	}
+	raw, err := decodeJSONDocument(data)
+	if err != nil {
+		return &NodeState{}, nil
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return &NodeState{}, nil
+	}
 	ns := &NodeState{}
-	if err := json.Unmarshal(data, ns); err != nil {
-		return &NodeState{}, err
+	for key, dest := range map[string]*string{
+		"node_id":  &ns.NodeID,
+		"hostname": &ns.Hostname,
+		"profile":  &ns.Profile,
+		"version":  &ns.Version,
+		"mode":     &ns.Mode,
+	} {
+		if value, ok := obj[key].(string); ok {
+			*dest = value
+		}
+	}
+	if value, ok := jsonNumberFloat(obj["initialized_at"]); ok {
+		ns.InitializedAt = value
+	}
+	for key, dest := range map[string]*int{
+		"gpu_count":     &ns.GPUCount,
+		"vram_total_mb": &ns.VRAMTotalMB,
+		"ram_total_mb":  &ns.RAMTotalMB,
+	} {
+		if value, ok := jsonNumberInt(obj[key]); ok {
+			*dest = value
+		}
 	}
 	return ns, nil
 }
 
 // SaveStacks writes the stack list to stacks.json.
 func (s *Store) SaveStacks(stacks []StackEntry) error {
-	data, err := json.MarshalIndent(stacks, "", "  ")
+	normalized := make([]StackEntry, len(stacks))
+	copy(normalized, stacks)
+	for i := range normalized {
+		if normalized[i].Services == nil {
+			normalized[i].Services = []map[string]interface{}{}
+		}
+	}
+	data, err := json.MarshalIndent(normalized, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -106,9 +182,66 @@ func (s *Store) LoadStacks() ([]StackEntry, error) {
 	if err != nil {
 		return nil, nil
 	}
-	var stacks []StackEntry
-	if err := json.Unmarshal(data, &stacks); err != nil {
-		return nil, err
+	raw, err := decodeJSONDocument(data)
+	if err != nil {
+		return []StackEntry{}, nil
+	}
+	list, ok := raw.([]interface{})
+	if !ok {
+		return []StackEntry{}, nil
+	}
+	stacks := make([]StackEntry, 0, len(list))
+	for _, item := range list {
+		obj, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, nameOK := obj["name"].(string)
+		file, fileOK := obj["file"].(string)
+		if !nameOK || !fileOK {
+			continue
+		}
+		entry := StackEntry{
+			Name:     name,
+			File:     file,
+			Status:   "pending",
+			Services: []map[string]interface{}{},
+		}
+		if rawAppliedAt, present := obj["applied_at"]; present {
+			appliedAt, ok := jsonNumberFloat(rawAppliedAt)
+			if !ok {
+				continue
+			}
+			entry.AppliedAt = appliedAt
+		}
+		if rawStatus, present := obj["status"]; present {
+			status, ok := rawStatus.(string)
+			if !ok {
+				continue
+			}
+			entry.Status = status
+		}
+		if rawServices, present := obj["services"]; present {
+			items, ok := rawServices.([]interface{})
+			if !ok {
+				continue
+			}
+			services := make([]map[string]interface{}, 0, len(items))
+			valid := true
+			for _, item := range items {
+				service, ok := item.(map[string]interface{})
+				if !ok {
+					valid = false
+					break
+				}
+				services = append(services, service)
+			}
+			if !valid {
+				continue
+			}
+			entry.Services = services
+		}
+		stacks = append(stacks, entry)
 	}
 	return stacks, nil
 }
