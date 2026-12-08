@@ -77,7 +77,7 @@ func New(dir string) (*Logger, error) {
 
 func (l *Logger) openCurrent() error {
 	path := filepath.Join(l.dir, l.currentDate+".jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open audit file: %w", err)
 	}
@@ -136,6 +136,20 @@ func (l *Logger) Append(r Record) error {
 		return fmt.Errorf("attach hash: %w", err)
 	}
 	final = append(final, '\n')
+
+	info, err := l.file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat audit file: %w", err)
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := l.file.ReadAt(last[:], info.Size()-1); err != nil {
+			return fmt.Errorf("inspect audit tail: %w", err)
+		}
+		if last[0] != '\n' {
+			final = append([]byte{'\n'}, final...)
+		}
+	}
 
 	if _, err := l.file.Write(final); err != nil {
 		return fmt.Errorf("write: %w", err)

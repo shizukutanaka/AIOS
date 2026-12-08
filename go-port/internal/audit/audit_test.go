@@ -713,6 +713,55 @@ func TestNew_DegradedTailState(t *testing.T) {
 	}
 }
 
+func TestAppend_TornFinalLineStartsANewLine(t *testing.T) {
+	tests := []struct {
+		name string
+		tail string
+	}{
+		{"partial json", `{"time":"2026-01-01T00:00:00Z","seq":1,"kind":"x","hash":"abc"`},
+		{"complete json missing newline", `{"time":"2026-01-01T00:00:00Z","seq":1,"kind":"x","hash":"abc"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			today := time.Now().UTC().Format("2006-01-02")
+			path := filepath.Join(dir, today+".jsonl")
+			if err := os.WriteFile(path, []byte(tt.tail), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			l, err := New(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Append(Record{Kind: "after_crash"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("expected torn tail and new record on separate lines, got %d line(s): %q", len(lines), raw)
+			}
+			if lines[0] != tt.tail {
+				t.Errorf("torn tail was rewritten: got %q want %q", lines[0], tt.tail)
+			}
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
+				t.Fatalf("post-crash record is not standalone JSON: %v", err)
+			}
+			if rec["kind"] != "after_crash" {
+				t.Errorf("kind = %v, want after_crash", rec["kind"])
+			}
+		})
+	}
+}
+
 // TestRotate_OpenCurrentFailsRollback covers rotateLocked's rollback when
 // the new date's file cannot be created (directory becomes read-only between
 // the old-file close and the new-file open).
