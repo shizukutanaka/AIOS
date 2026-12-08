@@ -160,6 +160,8 @@ def run_switch(args: argparse.Namespace) -> int:
             warn(f"Restore attempt failed: {exc}")
             match.status = "failed"
 
+    engine._save_index(snapshots)
+
     if getattr(args, "json", False):
         from dataclasses import asdict
         print_json({"switched": True, "snapshot_id": match.snapshot_id,

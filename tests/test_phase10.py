@@ -1,11 +1,14 @@
 """Tests for Phase 10: Fabric Memory, Context Continuity, expanded CLI."""
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -114,6 +117,69 @@ class TestContextContinuity(unittest.TestCase):
         removed = self.engine.gc(max_age_hours=24)
         self.assertEqual(removed, 0)
         self.assertEqual(len(self.engine.list_snapshots()), 1)
+
+    def test_interrupted_restore_preserves_completed_progress(self):
+        snapshots = [
+            ContextSnapshot(snapshot_id="first", engine="ollama", model="m",
+                            created_at=time.time(), status="saved"),
+            ContextSnapshot(snapshot_id="second", engine="ollama", model="m",
+                            created_at=time.time(), status="saved"),
+        ]
+        self.engine._save_index(snapshots)
+
+        def fake_restore(snap, endpoint):
+            if snap.snapshot_id == "second":
+                raise KeyboardInterrupt()
+
+        with patch.object(ContextContinuityEngine, "_restore_engine_context",
+                          side_effect=fake_restore):
+            with self.assertRaises(KeyboardInterrupt):
+                self.engine.post_upgrade_restore(
+                    {"ollama": "http://127.0.0.1:11434"})
+
+        persisted = {
+            snap.snapshot_id: snap.status
+            for snap in ContextContinuityEngine(self.tmp).list_snapshots()
+        }
+        self.assertEqual(persisted["first"], "restored")
+        self.assertEqual(persisted["second"], "saved")
+
+    def test_switch_persists_restored_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            context_dir = root / "contexts"
+            context_dir.mkdir()
+            snapshot = {
+                "snapshot_id": "probe-cli",
+                "engine": "ollama",
+                "model": "m",
+                "created_at": time.time(),
+                "size_bytes": 0,
+                "num_entries": 1,
+                "ttl_seconds": 3600,
+                "metadata": {"loaded_models": []},
+                "status": "saved",
+            }
+            (context_dir / "index.json").write_text(json.dumps([snapshot]))
+
+            env = os.environ.copy()
+            env["AIOS_STATE_DIR"] = str(root)
+            project_root = Path(__file__).resolve().parent.parent
+            proc = subprocess.run(
+                [sys.executable, "-m", "aictl", "--state-dir", str(root),
+                 "context", "switch", "probe-cli", "--json"],
+                cwd=project_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "restored")
+
+            persisted = json.loads((context_dir / "index.json").read_text())
+            self.assertEqual(persisted[0]["status"], "restored")
 
 
 class TestPhase10CLI(unittest.TestCase):
