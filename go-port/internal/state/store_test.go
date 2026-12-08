@@ -109,3 +109,95 @@ func TestLoadStacksEmpty(t *testing.T) {
 		t.Fatalf("Expected nil, got %v", stacks)
 	}
 }
+
+func TestLoadNodeIgnoresWrongTypedFields(t *testing.T) {
+	tmp := t.TempDir()
+	s, _ := New(tmp)
+
+	content := `{"node_id":"node-1","hostname":"probehost","initialized_at":1,"profile":"cpu-only","version":"1.7.0","mode":"local","gpu_count":"1","vram_total_mb":null,"ram_total_mb":16384}`
+	if err := os.WriteFile(filepath.Join(tmp, "state.json"), []byte(content), 0644); err != nil {
+		t.Fatalf("write state.json: %v", err)
+	}
+
+	loaded, err := s.LoadNode()
+	if err != nil {
+		t.Fatalf("LoadNode failed: %v", err)
+	}
+	if loaded.NodeID != "node-1" || loaded.Hostname != "probehost" {
+		t.Fatalf("valid string fields were not preserved: %+v", loaded)
+	}
+	if loaded.GPUCount != 0 || loaded.VRAMTotalMB != 0 {
+		t.Fatalf("wrong-typed numeric fields were not ignored: %+v", loaded)
+	}
+	if loaded.RAMTotalMB != 16384 || loaded.InitializedAt != 1 {
+		t.Fatalf("valid numeric fields were not preserved: %+v", loaded)
+	}
+}
+
+func TestLoadNodeNonObjectRootDegradesToDefault(t *testing.T) {
+	for _, content := range []string{`[1,2,3]`, `42`, `"corrupt"`, `null`, `{broken`} {
+		t.Run(content, func(t *testing.T) {
+			tmp := t.TempDir()
+			s, _ := New(tmp)
+			if err := os.WriteFile(filepath.Join(tmp, "state.json"), []byte(content), 0644); err != nil {
+				t.Fatalf("write state.json: %v", err)
+			}
+			loaded, err := s.LoadNode()
+			if err != nil {
+				t.Fatalf("LoadNode failed: %v", err)
+			}
+			if *loaded != (NodeState{}) {
+				t.Fatalf("expected default node, got %+v", loaded)
+			}
+		})
+	}
+}
+
+func TestLoadStacksSkipsMalformedEntries(t *testing.T) {
+	tmp := t.TempDir()
+	s, _ := New(tmp)
+
+	content := `[
+		{"name":"good","file":"stack.yaml","applied_at":1,"status":"running","services":[{"name":"svc-a"}]},
+		{"name":"bad-time","file":"stack.yaml","applied_at":"now","status":"running","services":[]},
+		{"name":"bad-services","file":"stack.yaml","applied_at":1,"status":"running","services":["svc-b"]},
+		"not-an-object",
+		{"name":"missing-file"}
+	]`
+	if err := os.WriteFile(filepath.Join(tmp, "stacks.json"), []byte(content), 0644); err != nil {
+		t.Fatalf("write stacks.json: %v", err)
+	}
+
+	loaded, err := s.LoadStacks()
+	if err != nil {
+		t.Fatalf("LoadStacks failed: %v", err)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("expected only the valid entry, got %+v", loaded)
+	}
+	if loaded[0].Name != "good" || loaded[0].File != "stack.yaml" {
+		t.Fatalf("valid entry mismatch: %+v", loaded[0])
+	}
+	if len(loaded[0].Services) != 1 || loaded[0].Services[0]["name"] != "svc-a" {
+		t.Fatalf("services mismatch: %+v", loaded[0].Services)
+	}
+}
+
+func TestLoadStacksMalformedRootDegradesToEmpty(t *testing.T) {
+	for _, content := range []string{`{"name":"not-a-list"}`, `42`, `{broken`} {
+		t.Run(content, func(t *testing.T) {
+			tmp := t.TempDir()
+			s, _ := New(tmp)
+			if err := os.WriteFile(filepath.Join(tmp, "stacks.json"), []byte(content), 0644); err != nil {
+				t.Fatalf("write stacks.json: %v", err)
+			}
+			loaded, err := s.LoadStacks()
+			if err != nil {
+				t.Fatalf("LoadStacks failed: %v", err)
+			}
+			if len(loaded) != 0 {
+				t.Fatalf("expected no stacks, got %+v", loaded)
+			}
+		})
+	}
+}
