@@ -3,7 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -82,5 +84,56 @@ func TestChainAppendAndVerify(t *testing.T) {
 	verifyCmd.SetArgs([]string{dir})
 	if err := verifyCmd.Execute(); err != nil {
 		t.Fatalf("verify after append: %v", err)
+	}
+}
+
+func TestCollectTextFilesSkipsNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "regular.txt"), []byte("plain text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "input.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	type scanResult struct {
+		count int
+		err   error
+	}
+	collect := func(path string) (scanResult, bool) {
+		ch := make(chan scanResult, 1)
+		go func() {
+			items, err := collectTextFiles(path)
+			ch <- scanResult{count: len(items), err: err}
+		}()
+		select {
+		case result := <-ch:
+			return result, true
+		case <-time.After(time.Second):
+			return scanResult{}, false
+		}
+	}
+
+	result, finished := collect(dir)
+	if !finished {
+		t.Fatal("directory scan did not finish with a FIFO present")
+	}
+	if result.err != nil {
+		t.Fatalf("directory scan: %v", result.err)
+	}
+	if result.count != 1 {
+		t.Fatalf("expected only the regular file to be collected, got %d item(s)", result.count)
+	}
+
+	result, finished = collect(fifo)
+	if !finished {
+		t.Fatal("explicit FIFO scan did not finish")
+	}
+	if result.err == nil {
+		t.Fatal("explicit FIFO scan must report unsupported input")
+	}
+	if result.count != 0 {
+		t.Fatalf("FIFO must not be collected as text, got %d item(s)", result.count)
 	}
 }

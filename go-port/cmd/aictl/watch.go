@@ -77,18 +77,31 @@ func collectTextFiles(root string) ([]secretscan.ScanItem, error) {
 		return nil, err
 	}
 	var items []secretscan.ScanItem
-	add := func(path string) {
+	add := func(path string) error {
+		fileInfo, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !fileInfo.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		if fileInfo.Size() > 1<<20 {
+			return nil
+		}
 		data, err := os.ReadFile(path)
-		if err != nil || len(data) > 1<<20 {
-			return
+		if err != nil {
+			return err
 		}
 		if strings.ContainsRune(string(data), '\x00') {
-			return // binary
+			return nil // binary
 		}
 		items = append(items, secretscan.ScanItem{Source: path, Text: string(data)})
+		return nil
 	}
 	if !info.IsDir() {
-		add(root)
+		if err := add(root); err != nil {
+			return nil, err
+		}
 		return items, nil
 	}
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -101,7 +114,7 @@ func collectTextFiles(root string) ([]secretscan.ScanItem, error) {
 			}
 			return nil
 		}
-		add(path)
+		_ = add(path)
 		return nil
 	})
 	return items, err
