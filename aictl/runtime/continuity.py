@@ -106,6 +106,7 @@ class ContextContinuityEngine:
                 continue
             if time.time() - snap.created_at > snap.ttl_seconds:
                 snap.status = "expired"
+                self._save_index(snapshots)
                 continue
 
             endpoint = engines.get(snap.engine)
@@ -116,8 +117,8 @@ class ContextContinuityEngine:
                     restored.append(snap)
                 except Exception:
                     snap.status = "failed"
+                self._save_index(snapshots)
 
-        self._save_index(snapshots)
         return restored
 
     def list_snapshots(self) -> list[ContextSnapshot]:
