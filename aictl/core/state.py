@@ -130,7 +130,7 @@ class StackEntry:
     name: str
     file: str
     applied_at: float = 0.0
-    status: str = "pending"  # pending | running | stopped | error
+    status: str = "pending"  # pending | running | degraded | stopped | error
     services: list[dict[str, Any]] = field(default_factory=list)
 
 

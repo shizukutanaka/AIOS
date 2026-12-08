@@ -11,7 +11,7 @@ import time
 from aictl.core.output import ok, err, print_json
 from aictl.core.state import StateStore, StackEntry
 from aictl.stack.manifest import list_recipes, get_recipe
-from aictl.stack.orchestrator import apply_stack
+from aictl.stack.orchestrator import apply_stack, errored_services, stack_status_for_results
 
 
 def register(sub: Any) -> None:
@@ -257,26 +257,38 @@ def run_recipe(args: argparse.Namespace) -> int:
 
     dry = getattr(args, "dry_run", False)
     results = apply_stack(manifest, dry_run=dry)
+    errored = errored_services(results)
+    failed = bool(errored) and not dry
+    succeeded = len(results) - len(errored)
+    outcome_status = "dry-run" if dry else stack_status_for_results(results)
 
     entry = StackEntry(
         name=manifest.name,
         file=manifest.source_file,
         applied_at=time.time(),
-        status="running" if not dry else "dry-run",
+        status=outcome_status,
         services=[{"name": r.name, "status": r.status, "endpoint": r.endpoint} for r in results],
     )
     if not dry:
         store.upsert_stack(entry)
 
     if getattr(args, "json", False):
-        print_json({"recipe": args.name, "services": [r.__dict__ for r in results]})
-        return 0
+        print_json({"recipe": args.name, "success": not failed,
+                     "status": outcome_status,
+                     "services": [r.__dict__ for r in results]})
+        return 1 if failed else 0
 
     label = "[DRY RUN] " if dry else ""
-    ok(f"{label}Recipe '{args.name}' started")
+    if failed:
+        action = "partially applied" if succeeded else "failed to apply"
+        err(f"{label}Recipe '{args.name}' {action} "
+            f"({succeeded}/{len(results)} services)")
+    else:
+        ok(f"{label}Recipe '{args.name}' started")
     for r in results:
         icon = "✓" if r.status in ("running", "starting", "dry-run") else "✗"
         ep = f" → {r.endpoint}" if r.endpoint else ""
-        print(f"  {icon} {r.name} [{r.status}]{ep}")
+        detail = f" ({r.error})" if r.error else ""
+        print(f"  {icon} {r.name} [{r.status}]{ep}{detail}")
 
-    return 0
+    return 1 if failed else 0

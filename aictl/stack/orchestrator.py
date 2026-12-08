@@ -29,6 +29,21 @@ class RunningService:
     error: str = ""
 
 
+def errored_services(results: list[RunningService]) -> list[RunningService]:
+    """Return services whose startup failed."""
+    return [r for r in results if r.status == "error"]
+
+
+def stack_status_for_results(results: list[RunningService]) -> str:
+    """Summarize service outcomes as the stack state persisted for later inspection."""
+    errors = errored_services(results)
+    if not errors:
+        return "running"
+    if len(errors) == len(results):
+        return "error"
+    return "degraded"
+
+
 def apply_stack(manifest: StackManifest, dry_run: bool = False) -> list[RunningService]:
     """Apply a stack manifest — start services locally."""
     results: list[RunningService] = []
