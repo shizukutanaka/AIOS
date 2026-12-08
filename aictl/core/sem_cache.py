@@ -147,6 +147,8 @@ class SemanticCache:
 
         for row in rows:
             ph, snippet, resp, mdl, emb_json, tok, created, hits = row
+            if mdl != model:
+                continue
             try:
                 emb = json.loads(emb_json)
             except Exception:
@@ -179,7 +181,7 @@ class SemanticCache:
 
     def _exact_lookup(self, prompt: str, model: str) -> CacheEntry | None:
         """Exact SHA256 match — fastest path."""
-        ph = hashlib.sha256(f"{model}:{prompt}".encode("utf-8")).hexdigest()
+        ph = self._prompt_hash(model, prompt)
         with self._connect() as c:
             row = c.execute(
                 "SELECT prompt_hash, prompt_snippet, response, model, "
@@ -189,6 +191,8 @@ class SemanticCache:
             ).fetchone()
         if row:
             ph2, snippet, resp, mdl, emb_json, tok, created, hits = row
+            if mdl != model:
+                return None
             try:
                 emb = json.loads(emb_json)
             except Exception:
@@ -224,9 +228,7 @@ class SemanticCache:
             except Exception:
                 return  # Can't embed → can't cache semantically
 
-        prompt_hash = hashlib.sha256(
-            f"{model}:{prompt}".encode("utf-8")
-        ).hexdigest()
+        prompt_hash = self._prompt_hash(model, prompt)
         key_hash = self._key_hash(model)
 
         with self._connect() as c:
@@ -327,8 +329,16 @@ class SemanticCache:
         }
 
     @staticmethod
+    def _prompt_hash(model: str, prompt: str) -> str:
+        """Return an unambiguous, stable hash for a model/prompt pair."""
+        serialized = json.dumps(
+            [model, prompt], ensure_ascii=False, separators=(",", ":")
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
     def _key_hash(model: str) -> str:
-        """Return a stable hash key for a (prompt, model) pair."""
+        """Return a stable index key for a model."""
         return hashlib.sha256(model.encode("utf-8")).hexdigest()[:8]
 
 
