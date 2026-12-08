@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aictl.core.filelock import file_lock
+
 
 @dataclass
 class LogEntry:
@@ -130,8 +132,19 @@ class StructuredLogger:
         date = time.strftime("%Y-%m-%d")
         log_file = self.log_dir / f"aictl-{date}.jsonl"
         try:
-            with open(log_file, "a") as f:
-                f.write(line)
+            data = line.encode("utf-8")
+            with file_lock(log_file), open(log_file, "a+b", buffering=0) as f:
+                end = f.seek(0, 2)
+                if end:
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        data = b"\n" + data
+                try:
+                    if f.write(data) != len(data):
+                        raise OSError("short structured log write")
+                except OSError:
+                    f.truncate(end)
+                    raise
         except OSError:
             pass  # best-effort; failure is non-critical
 
