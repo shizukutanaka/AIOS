@@ -226,7 +226,8 @@ class TokenMeter:
 
         cap_events = METERING_WINDOW_MAX_EVENTS if max_events is None else max_events
         cap_bytes = METERING_WINDOW_TAIL_BYTES if tail_bytes is None else tail_bytes
-        cutoff = (time.time() if now is None else now) - max(0.0, window_seconds)
+        now = time.time() if now is None else now
+        cutoff = now - max(0.0, window_seconds)
 
         totals: dict[str, list[int]] = {}
         scanned = 0
@@ -256,9 +257,22 @@ class TokenMeter:
                 if not isinstance(event, dict):
                     continue
                 scanned += 1
-                if float(event.get("timestamp", 0.0)) < cutoff:
+                timestamp = float(event.get("timestamp", 0.0))
+                if timestamp < cutoff:
                     reached_start = True
                     break
+                if timestamp > now:
+                    # The window ends at `now`, so an event after it is outside
+                    # by definition. Reachable without any hand-editing: the
+                    # wall clock stepping backwards (NTP at boot, a resumed VM
+                    # snapshot) leaves pre-step records stamped ahead of every
+                    # post-step `now`. Counted, they would inflate the window —
+                    # and keep inflating it for the whole rewind duration,
+                    # since no event ever crosses above them — which the live
+                    # fair-share gate reads as heavier usage than exists.
+                    # Skipped here, they re-enter the window on their own once
+                    # the clock catches up to them.
+                    continue
                 entity = str(event.get("entity_id", ""))
                 if not entity:
                     continue
