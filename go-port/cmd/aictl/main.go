@@ -782,30 +782,142 @@ func cmdUpgrade() *cobra.Command {
 
 // ── deploy ─────────────────────────────────────────
 
+type deployPlanEstimate struct {
+	ModelParamsB      float64 `json:"model_params_b"`
+	ModelVRAMGB       float64 `json:"model_vram_gb"`
+	TotalVRAMGB       float64 `json:"total_vram_gb"`
+	GPUsNeeded        int     `json:"gpus_needed"`
+	GPUType           string  `json:"gpu_type"`
+	EstimatedTPS      int     `json:"estimated_tps"`
+	MeetsSLA          bool    `json:"meets_sla"`
+	DisaggRecommended bool    `json:"disagg_recommended"`
+}
+
+func roundOneDecimal(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func estimateDeployResources(model, hardware, quantization string, slaTTFTMS, slaThroughputTPS, maxGPUs int) (*deployPlanEstimate, error) {
+	if maxGPUs <= 0 {
+		return nil, fmt.Errorf("max_gpus must be > 0, got %d", maxGPUs)
+	}
+
+	modelLower := strings.ToLower(model)
+	paramsB := 0.0
+	for _, size := range []struct {
+		suffix string
+		value  float64
+	}{
+		{"405b", 405}, {"70b", 70}, {"32b", 32}, {"27b", 27},
+		{"14b", 14}, {"8b", 8}, {"7b", 7}, {"3b", 3}, {"1b", 1},
+	} {
+		if strings.Contains(modelLower, size.suffix) {
+			paramsB = size.value
+			break
+		}
+	}
+	if paramsB == 0 {
+		paramsB = 7
+	}
+
+	bytesPerParam := map[string]float64{
+		"fp16": 2, "fp8": 1, "int8": 1, "int4": 0.5, "auto": 1.5,
+	}
+	bpp, ok := bytesPerParam[quantization]
+	if !ok {
+		bpp = 2
+	}
+	modelVRAMGB := paramsB * bpp
+	totalVRAMGB := modelVRAMGB * 1.2
+
+	vramPerGPU := map[string]float64{
+		"H100": 80, "H200": 141, "A100": 80, "RTX4090": 24, "auto": 80,
+	}
+	gpuVRAM, ok := vramPerGPU[hardware]
+	if !ok {
+		gpuVRAM = 80
+	}
+	gpusNeeded := int(math.Max(1, math.Ceil(totalVRAMGB/gpuVRAM)))
+	if gpusNeeded > maxGPUs {
+		gpusNeeded = maxGPUs
+	}
+
+	const referenceB = 8.0
+	tpsPerGPU := map[string]int{
+		"H100": 280, "H200": 450, "A100": 130, "RTX4090": 80, "auto": 200,
+	}
+	baseTPS, ok := tpsPerGPU[hardware]
+	if !ok {
+		baseTPS = 200
+	}
+	estimatedTPS := int(float64(baseTPS) * referenceB / math.Max(paramsB, 1))
+	if estimatedTPS < 1 {
+		estimatedTPS = 1
+	}
+
+	gpuType := hardware
+	if gpuType == "auto" {
+		gpuType = "H100"
+	}
+	return &deployPlanEstimate{
+		ModelParamsB:      paramsB,
+		ModelVRAMGB:       roundOneDecimal(modelVRAMGB),
+		TotalVRAMGB:       roundOneDecimal(totalVRAMGB),
+		GPUsNeeded:        gpusNeeded,
+		GPUType:           gpuType,
+		EstimatedTPS:      estimatedTPS,
+		MeetsSLA:          estimatedTPS >= slaThroughputTPS,
+		DisaggRecommended: paramsB >= 70 || slaTTFTMS < 200,
+	}, nil
+}
+
 func cmdDeploy() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deploy",
 		Short: "Zero-config model deployment (Dynamo DGDR-style)",
 	}
-	cmd.AddCommand(&cobra.Command{
+	var hardware, quantization string
+	var ttft, tps, maxGPUs int
+	planCmd := &cobra.Command{
 		Use:   "plan [model]",
 		Short: "Plan deployment resources",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			model := args[0]
+			est, err := estimateDeployResources(model, hardware, quantization, ttft, tps, maxGPUs)
+			if err != nil {
+				return err
+			}
 			if jsonFlag {
-				return printJSON(map[string]interface{}{
-					"model":    model,
-					"delegate": "python3 -m aictl deploy plan " + model,
-					"note":     "Full resource estimation requires the Python runtime",
-				})
+				return printJSON(est)
 			}
 			fmt.Printf("✓ Deployment Plan: %s\n\n", model)
-			fmt.Println("  (Go port — resource estimation stub)")
-			fmt.Println("  Use Python CLI for full estimation: python3 -m aictl deploy plan " + model)
+			meetsSLA := "✗"
+			if est.MeetsSLA {
+				meetsSLA = "✓"
+			}
+			disagg := "not needed"
+			if est.DisaggRecommended {
+				disagg = "recommended"
+			}
+			printKV([][2]string{
+				{"  Parameters", fmt.Sprintf("%.0fB", est.ModelParamsB)},
+				{"  Model VRAM", fmt.Sprintf("%.1f GB", est.ModelVRAMGB)},
+				{"  Total VRAM", fmt.Sprintf("%.1f GB (model + KV cache)", est.TotalVRAMGB)},
+				{"  GPUs needed", fmt.Sprintf("%dx %s", est.GPUsNeeded, est.GPUType)},
+				{"  Estimated TPS", fmt.Sprintf("%d tokens/sec", est.EstimatedTPS)},
+				{"  Meets SLA", meetsSLA},
+				{"  P/D disagg", disagg},
+			})
 			return nil
 		},
-	})
+	}
+	planCmd.Flags().StringVar(&hardware, "hardware", "auto", "GPU type")
+	planCmd.Flags().IntVar(&ttft, "ttft", 500, "Target TTFT p95 (ms)")
+	planCmd.Flags().IntVar(&tps, "tps", 100, "Target throughput (tokens/sec)")
+	planCmd.Flags().IntVar(&maxGPUs, "max-gpus", 8, "Max GPUs")
+	planCmd.Flags().StringVar(&quantization, "quant", "auto", "Quantization")
+	cmd.AddCommand(planCmd)
 	cmd.AddCommand(&cobra.Command{
 		Use:   "dynamo",
 		Short: "Check NVIDIA Dynamo availability",
