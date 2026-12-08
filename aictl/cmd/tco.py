@@ -365,10 +365,10 @@ def run_fairshare(args: argparse.Namespace) -> int:
     windowed = None
     if window > 0:
         windowed = meter.window_usage(window)
-        # Reported even when incomplete, with the caveat shown. The gate does
-        # the same now: an incomplete window is a *shorter* window (the reader
-        # walks newest-first and stops at a cap), not corrupted data, so there
-        # is no reason for either consumer to fall back to all-time.
+        # Reported even when incomplete, with the caveat shown. Unlike the
+        # admission gate this is advisory output, so a labelled partial answer
+        # is useful; it is not a trustworthy shorter window because append
+        # order is not timestamp order and tenant events can be clustered.
         buckets = windowed.as_list()
 
     report = compute_fairness(buckets)
@@ -385,7 +385,7 @@ def run_fairshare(args: argparse.Namespace) -> int:
         note = (f"  Window: last {window:.0f}s "
                 f"({windowed.events_scanned} events scanned)")
         print(note if windowed.complete
-              else note + " — INCOMPLETE, older usage not counted")
+              else note + " — INCOMPLETE, some usage not counted")
 
     if report.entity_count == 0:
         warn("No metered entities yet — run some requests through aictl and retry.")

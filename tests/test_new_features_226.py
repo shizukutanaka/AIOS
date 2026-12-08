@@ -137,56 +137,53 @@ class TestTheGateStopsPunishingOldUsage(_MeteredCase):
                          float(FAIR_SHARE_WINDOW_SECONDS))
 
 
-class TestIncompleteWindowsAreStillWindows(_MeteredCase):
-    """A correction to the previous pass, from questioning its own design.
+class TestIncompleteWindowsFallBackAtTheGate(_MeteredCase):
+    """A cap-limited window is partial evidence, not a shorter window.
 
-    That pass fell back to *cumulative* when a window came back incomplete,
-    on the reasoning that throttling on a measurement you failed to complete
-    is worse than not throttling. Re-reading `window_usage` showed the premise
-    was wrong: it walks the log **newest-first** and stops at a cap, so an
-    incomplete window is not corrupted or partial-in-a-biased-way — it is a
-    strictly *shorter* window, with every entity covered equally across it.
+    The reverse scan reads a contiguous suffix of the *append order*, but append
+    order is neither timestamp order nor interleaved fairly by tenant. The part
+    it failed to reach can therefore contain the heavy tenant or the starved
+    tenant. Using the partial answer at the admission gate can both open the
+    gate for a hog and close it for a tenant that should be admitted.
 
-    Falling back to cumulative was therefore backwards. Caps are hit under
-    heavy traffic, which is exactly when fairness matters most, and cumulative
-    is the measure the whole change exists to stop using. The shorter window is
-    the better signal of who is contending right now.
-
-    Genuinely unreadable data still fails open, via should_admit's own
-    no-buckets rule rather than a second mechanism here.
+    The reader's original contract is the safe one for a throttling caller:
+    use a complete window when it exists, otherwise use cumulative usage. The
+    report remains different because it can label the partial answer instead of
+    making an admission decision from it.
     """
 
     def test_an_incomplete_window_is_still_reported_as_such(self):
-        # The flag stays honest; only what the gate does with it changed.
+        # The flag stays honest; only what the gate does with it is at issue.
         usage = self.meter.window_usage(86400, max_events=1)
         self.assertFalse(usage.complete)
 
-    def test_an_incomplete_window_still_carries_recent_data(self):
-        # The premise of the correction: partial means shorter, not empty.
+    def test_an_incomplete_window_can_carry_recent_data_without_covering_it(self):
+        # Recent data being present does not imply equal coverage for every
+        # tenant, which is why presence alone is not enough for admission.
         usage = self.meter.window_usage(86400, max_events=1)
         self.assertTrue(usage.buckets)
 
-    def test_the_gate_uses_a_short_window_rather_than_all_time(self):
+    def test_the_gate_falls_back_to_cumulative_for_an_incomplete_window(self):
         from unittest.mock import patch
 
         from aictl.core.metering import TokenMeter, WindowBucket, WindowedUsage
 
-        # A shorter-than-requested window in which the old hog is idle and the
-        # busy tenant is not. Cumulative would defer the hog; the window must
-        # not, because it is no longer contending.
-        short = WindowedUsage({"now-busy": WindowBucket("now-busy", 1000, 1000)},
-                              3600.0, False, 1)
-        with patch.object(TokenMeter, "window_usage", return_value=short):
-            self.assertTrue(self._admits_with_patch("past-hog"),
-                            "an incomplete window must not fall back to all-time")
+        # In this partial window the old hog is idle. Treating it as authoritative
+        # would admit the hog; cumulative usage still shows the hog far ahead and
+        # is the documented fallback when the window cannot be measured fully.
+        partial = WindowedUsage({"now-busy": WindowBucket("now-busy", 1000, 1000)},
+                                3600.0, False, 1)
+        with patch.object(TokenMeter, "window_usage", return_value=partial):
+            self.assertFalse(self._admits_with_patch("past-hog"),
+                             "an incomplete window must not be used for admission")
 
-    def test_an_unreadable_log_fails_open(self):
+    def test_no_window_data_and_no_cumulative_data_fails_open(self):
         from unittest.mock import patch
 
         from aictl.core.metering import TokenMeter, WindowedUsage
 
-        # OSError path: no buckets at all. should_admit's own no-buckets rule
-        # admits, so no second fail-open mechanism is needed here.
+        # The fallback itself must not invent a denial: when neither measurement
+        # has any usage data, should_admit's own no-buckets rule admits.
         with patch.object(TokenMeter, "window_usage",
                           return_value=WindowedUsage({}, 3600.0, False, 0)):
             with patch.object(TokenMeter, "list_usage", return_value=[]):

@@ -2164,18 +2164,17 @@ release surface, which is a maintainer's decision, not an agent's.
   way to know. Now validated on `set`, refusing only problems that name the key
   being set, so a pre-existing invalid value elsewhere cannot block the edit
   that fixes it.
-- **A correction to this pass's own design, from questioning it rather than
-  defending it.** The first version fell back to *cumulative* when a window came
-  back incomplete, reasoning that throttling on an unfinished measurement is
-  worse than not throttling. Re-reading `window_usage` showed the premise was
-  wrong: it walks the log **newest-first** and stops at a cap, so an incomplete
-  window is not corrupted or biased — it is a strictly *shorter* window with
-  every entity covered equally across it. Falling back to cumulative was
-  therefore backwards: caps are hit under heavy traffic, exactly when fairness
-  matters most, and cumulative is the measure the change exists to stop using.
-  Both consumers now use the partial window; a genuinely unreadable log still
-  fails open through `should_admit`'s own no-buckets rule rather than a second
-  mechanism.
+- **A correction to this pass's own design, corrected again after the window
+  reader's ordering semantics were fixed.** The first version fell back to
+  *cumulative* when a window came back incomplete; Pass 226 then reversed that
+  on the premise that the newest-first scan made an incomplete window a strictly
+  shorter window with every entity covered equally. That premise is false:
+  append order is not timestamp order, and tenant events can be clustered in the
+  log, so the unexamined tail can hide either the heavy tenant or the starved
+  one. The admission gate therefore uses a window only when `complete=True` and
+  otherwise uses cumulative usage, the reader's original contract for
+  throttling callers. The advisory report still shows the partial window, but
+  labels it incomplete rather than treating it as authoritative.
 - **Validation:** 26 new tests (`tests/test_new_features_226.py`), including
   the pair that proves the change is real — the same entity, same gate, same
   data, deferred under cumulative and admitted under a window. Suite
