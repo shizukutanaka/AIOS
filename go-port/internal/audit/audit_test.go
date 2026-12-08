@@ -574,12 +574,60 @@ func TestRead_BrokenJSONLine(t *testing.T) {
 	_ = f.Close()
 
 	recs, err := Read(dir, "")
-	// Should get partial result (good record) + an error
-	if len(recs) != 1 {
-		t.Errorf("expected 1 partial record, got %d", len(recs))
+	// Broken lines are skipped, matching the Python audit reader's best-effort behavior.
+	if err != nil {
+		t.Fatalf("broken JSON line should not fail the whole read: %v", err)
 	}
-	if err == nil {
-		t.Error("broken JSON should return error")
+	if len(recs) != 1 {
+		t.Errorf("expected 1 valid record, got %d", len(recs))
+	}
+}
+
+func TestRead_SkipsBrokenJSONLineAndContinues(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Record{Kind: "before_corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	path := l.CurrentFile()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{not valid json\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err = New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Record{Kind: "after_corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err := Read(dir, "")
+	if err != nil {
+		t.Fatalf("broken JSONL lines should be skipped like the Python audit reader: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("expected 2 valid records around the corrupt line, got %d", len(recs))
+	}
+	if recs[0].Kind != "before_corrupt" || recs[1].Kind != "after_corrupt" {
+		t.Errorf("valid records were not preserved in order: %#v", recs)
 	}
 }
 

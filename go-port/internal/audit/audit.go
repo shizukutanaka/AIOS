@@ -15,6 +15,8 @@
 package audit
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -257,8 +259,8 @@ func listJSONLFiles(dir string) ([]string, error) {
 
 // Read は dir 内の全 *.jsonl を日付順(ファイル名昇順=時系列)に読み、record を返す。
 // kind != "" のときはその Kind の record だけを返す。整合性検証はしない(Verify が担う)。
-// ディレクトリ不在は空スライス(エラーではない)。壊れた行に当たった場合は、そこまでに
-// 読めた record と error を返す(best-effort 読出)。
+// ディレクトリ不在は空スライス(エラーではない)。壊れた行は Python 版 audit reader と
+// 同じく best-effort で読み飛ばし、後続の正常行を読み続ける。
 func Read(dir, kind string) ([]Record, error) {
 	files, err := listJSONLFiles(dir)
 	if err != nil {
@@ -276,8 +278,9 @@ func Read(dir, kind string) ([]Record, error) {
 }
 
 // decodeJSONLFile は 1 ファイルを JSONL decode し、kind でフィルタした record を
-// 返す(kind=="" は無条件)。decode エラー時は、そこまでに読めた record と error を
-// 返す(best-effort 読出)。
+// 返す(kind=="" は無条件)。JSONL の行境界を保持して 1 行ずつ decode し、壊れた行は
+// Python 版と同じ best-effort 読出として読み飛ばす。ファイル自体を読めない場合だけ
+// error を返す。
 func decodeJSONLFile(path, kind string) ([]Record, error) {
 	f, err := os.Open(path) //nolint:gosec
 	if err != nil {
@@ -286,17 +289,21 @@ func decodeJSONLFile(path, kind string) ([]Record, error) {
 	defer f.Close()
 
 	var out []Record
-	dec := json.NewDecoder(f)
+	reader := bufio.NewReader(f)
 	for {
-		var r Record
-		if derr := dec.Decode(&r); derr != nil {
-			if errors.Is(derr, io.EOF) {
+		line, rerr := reader.ReadBytes('\n')
+		line = bytes.TrimSpace(line)
+		if len(line) > 0 {
+			var r Record
+			if json.Unmarshal(line, &r) == nil && (kind == "" || r.Kind == kind) {
+				out = append(out, r)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
 				break
 			}
-			return out, fmt.Errorf("decode %s: %w", path, derr)
-		}
-		if kind == "" || r.Kind == kind {
-			out = append(out, r)
+			return out, fmt.Errorf("read %s: %w", path, rerr)
 		}
 	}
 	return out, nil
