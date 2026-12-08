@@ -242,6 +242,44 @@ class TestSemanticCache(unittest.TestCase):
                     "session_hit_rate", "threshold"]:
             self.assertIn(key, stats)
 
+    def test_concatenation_collision_does_not_cross_models(self):
+        cache = self._make_cache()
+        cache.store("8b:hello", "response-from-untagged", "llama3",
+                    tokens=10, embedding=[1.0, 0.0])
+
+        hit = cache.lookup("hello", "llama3:8b")
+
+        self.assertIsNone(hit)
+
+    def test_colliding_legacy_key_strings_both_remain_namespaced(self):
+        cache = self._make_cache()
+        cache.store("8b:hello", "response-from-untagged", "llama3",
+                    tokens=10, embedding=[1.0, 0.0])
+        cache.store("hello", "response-from-tagged", "llama3:8b",
+                    tokens=10, embedding=[1.0, 0.0])
+
+        self.assertEqual(cache.stats()["entries"], 2)
+        self.assertEqual(cache.lookup("8b:hello", "llama3").response,
+                         "response-from-untagged")
+        self.assertEqual(cache.lookup("hello", "llama3:8b").response,
+                         "response-from-tagged")
+
+    def test_semantic_match_still_verifies_row_model(self):
+        from unittest.mock import patch
+        from aictl.core.sem_cache import SemanticCache
+
+        cache = self._make_cache()
+        cache.store("hello", "response-a", "model-a",
+                    tokens=10, embedding=[1.0, 0.0])
+        with cache._connect() as conn:
+            conn.execute("UPDATE cache SET key_hash = ?",
+                         (SemanticCache._key_hash("model-b"),))
+
+        with patch("aictl.core.rag.embed_text", return_value=[[1.0, 0.0]]):
+            hit = cache.lookup("hello", "model-b")
+
+        self.assertIsNone(hit)
+
     def test_eviction_respects_max_entries(self):
         from aictl.core.rag import _fallback_embedding
         from aictl.core.sem_cache import SemanticCache
