@@ -1,6 +1,7 @@
 """Regression tests for metering-log recovery after a torn append."""
 
 import json
+import multiprocessing as mp
 import sys
 import tempfile
 import time
@@ -10,6 +11,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from aictl.core.metering import TokenMeter
+
+
+def _record_worker(arg):
+    state_dir, count = arg
+    meter = TokenMeter(Path(state_dir))
+    for _ in range(count):
+        meter.record("shared-entity", "model", 5, 7)
 
 
 class TestMeteringAppendRecovery(unittest.TestCase):
@@ -46,6 +54,22 @@ class TestMeteringAppendRecovery(unittest.TestCase):
             self.assertIn("before-crash", entities)
             self.assertIn("after-crash", entities)
             self.assertNotIn("torn-write", entities)
+
+
+class TestConcurrentTokenMetering(unittest.TestCase):
+    def test_concurrent_records_have_no_lost_updates(self):
+        workers = 6
+        records_per_worker = 12
+        with tempfile.TemporaryDirectory() as d:
+            ctx = mp.get_context("spawn")
+            with ctx.Pool(workers) as pool:
+                pool.map(_record_worker, [(d, records_per_worker)] * workers)
+
+            usage = TokenMeter(Path(d)).get_usage("shared-entity")
+
+        self.assertIsNotNone(usage)
+        self.assertEqual(usage.request_count, workers * records_per_worker)
+        self.assertEqual(usage.total_tokens, workers * records_per_worker * 12)
 
 
 if __name__ == "__main__":

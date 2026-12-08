@@ -124,69 +124,70 @@ class TokenMeter:
         today = time.strftime("%Y-%m-%d")
         month = time.strftime("%Y-%m")
 
-        # Load bucket
-        buckets = self._load_buckets()
-        bucket = buckets.get(entity_id)
-        if bucket is None:
-            bucket = TokenBucket(entity_id=entity_id, entity_type=entity_type,
-                                 first_request_at=now)
-            buckets[entity_id] = bucket
+        with file_lock(self._buckets_path):
+            # Load bucket
+            buckets = self._load_buckets()
+            bucket = buckets.get(entity_id)
+            if bucket is None:
+                bucket = TokenBucket(entity_id=entity_id, entity_type=entity_type,
+                                     first_request_at=now)
+                buckets[entity_id] = bucket
 
-        # Reset daily/monthly/minute counters
-        if bucket.today_date != today:
-            bucket.tokens_today = 0
-            bucket.today_date = today
-        if bucket.month_date != month:
-            bucket.tokens_this_month = 0
-            bucket.month_date = month
-        if bucket.minute_start == 0.0 or now - bucket.minute_start >= 60:
-            bucket.minute_start = now
-            bucket.tokens_this_minute = 0
+            # Reset daily/monthly/minute counters
+            if bucket.today_date != today:
+                bucket.tokens_today = 0
+                bucket.today_date = today
+            if bucket.month_date != month:
+                bucket.tokens_this_month = 0
+                bucket.month_date = month
+            if bucket.minute_start == 0.0 or now - bucket.minute_start >= 60:
+                bucket.minute_start = now
+                bucket.tokens_this_minute = 0
 
-        # Check quotas BEFORE recording
-        if bucket.quota_tokens_per_day > 0:
-            if bucket.tokens_today + total > bucket.quota_tokens_per_day:
-                return False  # Daily quota exceeded
+            # Check quotas BEFORE recording
+            if bucket.quota_tokens_per_day > 0:
+                if bucket.tokens_today + total > bucket.quota_tokens_per_day:
+                    return False  # Daily quota exceeded
 
-        if bucket.quota_tokens_per_month > 0:
-            if bucket.tokens_this_month + total > bucket.quota_tokens_per_month:
-                return False  # Monthly quota exceeded
+            if bucket.quota_tokens_per_month > 0:
+                if bucket.tokens_this_month + total > bucket.quota_tokens_per_month:
+                    return False  # Monthly quota exceeded
 
-        if bucket.quota_tokens_per_minute > 0:
-            if bucket.tokens_this_minute + total > bucket.quota_tokens_per_minute:
-                return False  # Per-minute rate limit exceeded
+            if bucket.quota_tokens_per_minute > 0:
+                if bucket.tokens_this_minute + total > bucket.quota_tokens_per_minute:
+                    return False  # Per-minute rate limit exceeded
 
-        # Record
-        bucket.prompt_tokens += prompt_tokens
-        bucket.completion_tokens += completion_tokens
-        bucket.total_tokens += total
-        bucket.tokens_today += total
-        bucket.tokens_this_month += total
-        bucket.tokens_this_minute += total
-        bucket.request_count += 1
-        bucket.last_request_at = now
+            # Record
+            bucket.prompt_tokens += prompt_tokens
+            bucket.completion_tokens += completion_tokens
+            bucket.total_tokens += total
+            bucket.tokens_today += total
+            bucket.tokens_this_month += total
+            bucket.tokens_this_minute += total
+            bucket.request_count += 1
+            bucket.last_request_at = now
 
-        self._save_buckets(buckets)
+            self._save_buckets(buckets)
 
-        # Append to log
-        record = MeteringRecord(
-            timestamp=now, entity_id=entity_id, model=model,
-            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-            total_tokens=total, latency_ms=latency_ms,
-        )
-        data = (json.dumps(asdict(record)) + "\n").encode("utf-8")
-        with file_lock(self._log_path), open(self._log_path, "a+b", buffering=0) as f:
-            end = f.seek(0, 2)
-            if end:
-                f.seek(-1, 2)
-                if f.read(1) != b"\n":
-                    data = b"\n" + data
-            try:
-                if f.write(data) != len(data):
-                    raise OSError("short metering log write")
-            except OSError:
-                f.truncate(end)
-                raise
+            # Append to log
+            record = MeteringRecord(
+                timestamp=now, entity_id=entity_id, model=model,
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                total_tokens=total, latency_ms=latency_ms,
+            )
+            data = (json.dumps(asdict(record)) + "\n").encode("utf-8")
+            with file_lock(self._log_path), open(self._log_path, "a+b", buffering=0) as f:
+                end = f.seek(0, 2)
+                if end:
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        data = b"\n" + data
+                try:
+                    if f.write(data) != len(data):
+                        raise OSError("short metering log write")
+                except OSError:
+                    f.truncate(end)
+                    raise
 
         return True
 
@@ -283,18 +284,19 @@ class TokenMeter:
                   per_day: int | None = None, per_month: int | None = None,
                   per_minute: int | None = None) -> None:
         """Set token quotas for an entity. Pass 0 to reset a quota to unlimited."""
-        buckets = self._load_buckets()
-        bucket = buckets.get(entity_id)
-        if bucket is None:
-            bucket = TokenBucket(entity_id=entity_id)
-            buckets[entity_id] = bucket
-        if per_day is not None:
-            bucket.quota_tokens_per_day = per_day
-        if per_month is not None:
-            bucket.quota_tokens_per_month = per_month
-        if per_minute is not None:
-            bucket.quota_tokens_per_minute = per_minute
-        self._save_buckets(buckets)
+        with file_lock(self._buckets_path):
+            buckets = self._load_buckets()
+            bucket = buckets.get(entity_id)
+            if bucket is None:
+                bucket = TokenBucket(entity_id=entity_id)
+                buckets[entity_id] = bucket
+            if per_day is not None:
+                bucket.quota_tokens_per_day = per_day
+            if per_month is not None:
+                bucket.quota_tokens_per_month = per_month
+            if per_minute is not None:
+                bucket.quota_tokens_per_minute = per_minute
+            self._save_buckets(buckets)
 
     def list_usage(self) -> list[TokenBucket]:
         """List usage."""
