@@ -312,6 +312,20 @@ class FairQueue:
 
             try:
                 while True:
+                    now = time.monotonic()
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        cancelled[0] = True
+                        self._live_waiters -= 1
+                        self._prune_head_locked()
+                        self._timed_out_total += 1
+                        return QueueTicket(
+                            admitted=False,
+                            entity_id=entity_id,
+                            waited_ms=(now - start) * 1000.0,
+                            reason=f"fair queue timeout after {timeout:.2f}s",
+                        )
+
                     self._prune_head_locked()
                     is_head = bool(self._waiters and self._waiters[0][1] == seq)
                     if is_head and self._active < self._max_concurrent:
@@ -326,20 +340,6 @@ class FairQueue:
                             waited_ms=waited_ms,
                             reason="admitted after queue wait",
                             ticket_id=tid,
-                        )
-
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        cancelled[0] = True
-                        self._live_waiters -= 1
-                        self._prune_head_locked()
-                        self._timed_out_total += 1
-                        waited_ms = (time.monotonic() - start) * 1000.0
-                        return QueueTicket(
-                            admitted=False,
-                            entity_id=entity_id,
-                            waited_ms=waited_ms,
-                            reason=f"fair queue timeout after {timeout:.2f}s",
                         )
 
                     self._cond.wait(timeout=remaining)

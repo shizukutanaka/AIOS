@@ -123,6 +123,39 @@ class TestFairQueue(unittest.TestCase):
         self.assertIn("timeout", res1[0][1])
         q.release(holder)
 
+    def test_expired_waiter_is_not_admitted_when_slot_opens(self) -> None:
+        from aictl.core.fair_scheduler import FairQueue
+        now = [1000.0]
+        results = []
+
+        with patch("time.monotonic", lambda: now[0]):
+            q = FairQueue(max_concurrent=1, max_depth=1)
+            holder = q.acquire("holder", service=0.0, timeout=1.0)
+            self.assertTrue(holder.admitted)
+
+            def waiter() -> None:
+                ticket = q.acquire("waiter", service=1.0, timeout=0.05)
+                results.append(ticket)
+                if ticket.admitted:
+                    q.release(ticket)
+
+            th = threading.Thread(target=waiter)
+            th.start()
+            for _ in range(200):
+                if q.stats()["waiting"] == 1:
+                    break
+                time.sleep(0.0005)
+            self.assertEqual(q.stats()["waiting"], 1)
+
+            now[0] += 0.05
+            q.release(holder)
+            th.join(timeout=1.0)
+
+        self.assertFalse(th.is_alive())
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].admitted)
+        self.assertIn("timeout", results[0].reason)
+
     def test_config_defaults_and_validation(self) -> None:
         from aictl.core.config import Config
         cfg = Config()
