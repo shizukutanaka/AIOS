@@ -13,11 +13,19 @@ Storage: ~/.aios/metering.json (rotated daily)
 from __future__ import annotations
 
 import json
+import math
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 from aictl.core.filelock import file_lock
+
+
+def _finite_number(value: object) -> TypeGuard[int | float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
 
 
 @dataclass
@@ -313,6 +321,47 @@ class TokenMeter:
         output_cost = (bucket.completion_tokens / 1_000_000) * price_per_million_output
         return round(input_cost + output_cost, 4)
 
+    def _reconstruct_minute_windows(self, entity_ids: set[str]) -> dict[str, tuple[float, int]]:
+        starts: dict[str, float | None] = {entity: None for entity in entity_ids}
+        totals = {entity: 0 for entity in entity_ids}
+        try:
+            with open(self._log_path, "rb") as log:
+                for raw in log:
+                    try:
+                        event = json.loads(raw)
+                    except (ValueError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    entity = event.get("entity_id")
+                    if not isinstance(entity, str) or entity not in starts:
+                        continue
+                    timestamp = event.get("timestamp")
+                    if not _finite_number(timestamp):
+                        continue
+                    amounts: list[int] = []
+                    valid = True
+                    for field_name in ("prompt_tokens", "completion_tokens"):
+                        value = event.get(field_name)
+                        if not _finite_number(value):
+                            valid = False
+                            break
+                        amounts.append(max(0, int(value)))
+                    if not valid:
+                        continue
+                    start = starts[entity]
+                    if start is None or timestamp - start >= 60:
+                        starts[entity] = timestamp
+                        totals[entity] = 0
+                    totals[entity] += sum(amounts)
+        except OSError:
+            pass
+        result: dict[str, tuple[float, int]] = {}
+        for entity in entity_ids:
+            start = starts[entity]
+            result[entity] = (start if start is not None else 0.0, totals[entity])
+        return result
+
     def _load_buckets(self) -> dict[str, TokenBucket]:
         """Load data from persistent storage."""
         if not self._buckets_path.exists():
@@ -332,6 +381,7 @@ class TokenMeter:
                 "tokens_this_month", "tokens_this_minute", "minute_start",
             }
             buckets: dict[str, TokenBucket] = {}
+            legacy_entities: set[str] = set()
             for k, v in data.items():
                 if not isinstance(v, dict) or not isinstance(v.get("entity_id"), str):
                     continue
@@ -349,8 +399,17 @@ class TokenMeter:
                         key: val for key, val in v.items()
                         if key in TokenBucket.__dataclass_fields__
                     })
+                    if "tokens_this_minute" not in v and "minute_start" not in v:
+                        legacy_entities.add(v["entity_id"])
                 except (TypeError, ValueError):
                     continue
+            if legacy_entities:
+                by_entity = {bucket.entity_id: bucket for bucket in buckets.values()}
+                for entity, (minute_start, tokens) in self._reconstruct_minute_windows(legacy_entities).items():
+                    bucket = by_entity.get(entity)
+                    if bucket is not None:
+                        bucket.minute_start = minute_start
+                        bucket.tokens_this_minute = tokens
             return buckets
         except (json.JSONDecodeError, OSError, AttributeError, TypeError):
             return {}
