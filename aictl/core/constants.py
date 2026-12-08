@@ -77,9 +77,10 @@ FAIR_SHARE_WINDOW_SECONDS = 3600
 # prompt/completion split that TokenBucket's calendar counters do not.
 #
 # Both bounds exist so the scan cost cannot grow with the log: the tail read is
-# capped in bytes, and the walk is capped in events. If either cap is reached
-# before the window is covered, the window is reported INCOMPLETE and callers
-# fall back to cumulative rather than throttling on partial data.
+# capped in bytes, and the walk is capped in inspected events. Append order is
+# not necessarily timestamp order, so outside-window events can consume scan
+# budget while the reader establishes what the bounded tail contains. If either
+# cap is reached before the tail is covered, the window is reported INCOMPLETE.
 METERING_WINDOW_TAIL_BYTES = 4 * 1024 * 1024
 METERING_WINDOW_MAX_EVENTS = 20_000
 
