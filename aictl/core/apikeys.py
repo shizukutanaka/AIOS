@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -54,6 +55,10 @@ class RateLimitState:
     minute_start: float = 0.0
 
 
+_rate_states_lock = threading.Lock()
+_rate_states: dict[str, RateLimitState] = {}
+
+
 class KeyManager:
     """Manage API keys for the completions proxy."""
 
@@ -61,7 +66,6 @@ class KeyManager:
         """Initialize API key manager."""
         self.dir = resolve_state_dir(state_dir)
         self._keys_path = self.dir / "api_keys.json"
-        self._rate_states: dict[str, RateLimitState] = {}
 
     def generate_key(self, name: str, rate_limit_rpm: int = 60,
                      rate_limit_tpm: int = 100000,
@@ -113,24 +117,26 @@ class KeyManager:
 
     def check_rate_limit(self, key: APIKey, tokens: int = 0) -> tuple[bool, str]:
         """Check if request is within rate limits."""
-        state = self._rate_states.get(key.key_id, RateLimitState())
-        now = time.time()
+        now = time.monotonic()
 
-        # Reset if new minute
-        if now - state.minute_start >= 60:
-            state = RateLimitState(minute_start=now)
+        with _rate_states_lock:
+            state = _rate_states.get(key.key_id)
 
-        # Check RPM
-        if state.requests_this_minute >= key.rate_limit_rpm:
-            return False, f"Rate limit exceeded: {key.rate_limit_rpm} req/min"
+            # Reset if new minute
+            if state is None or now - state.minute_start >= 60:
+                state = RateLimitState(minute_start=now)
 
-        # Check TPM
-        if state.tokens_this_minute + tokens > key.rate_limit_tpm:
-            return False, f"Token limit exceeded: {key.rate_limit_tpm} tok/min"
+            # Check RPM
+            if state.requests_this_minute >= key.rate_limit_rpm:
+                return False, f"Rate limit exceeded: {key.rate_limit_rpm} req/min"
 
-        state.requests_this_minute += 1
-        state.tokens_this_minute += tokens
-        self._rate_states[key.key_id] = state
+            # Check TPM
+            if state.tokens_this_minute + tokens > key.rate_limit_tpm:
+                return False, f"Token limit exceeded: {key.rate_limit_tpm} tok/min"
+
+            state.requests_this_minute += 1
+            state.tokens_this_minute += tokens
+            _rate_states[key.key_id] = state
 
         return True, "OK"
 
