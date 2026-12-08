@@ -29,6 +29,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 def _mk_input(content="doc content"):
@@ -150,7 +151,7 @@ class TestRunDueBatchJobs(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.assertEqual(run_due_batch_jobs(d), [])
 
-    def test_double_tick_same_minute_runs_once(self):
+    def test_same_minute_ticks_dedupe_and_interrupted_ticks_resume(self):
         from aictl.core.scheduler import run_due_batch_jobs
         d = Path(tempfile.mkdtemp())
         inp = _mk_input()
@@ -165,6 +166,51 @@ class TestRunDueBatchJobs(unittest.TestCase):
         r2 = run_due_batch_jobs(d, now=now + 2)
         self.assertEqual(len(r1), 1)
         self.assertEqual(len(r2), 0)
+
+        import aictl.cmd.batch as batch_mod
+        interrupt_at = time.mktime(time.struct_time(
+            (2026, 1, 1, 2, 0, 10, 3, 1, -1)))
+        jobs = {}
+        for name in ("first", "second"):
+            jobs[name] = {
+                "schedule": "0 2 * * *", "input": name, "model": "auto",
+                "task": "custom", "max_runtime": "4h", "created_at": interrupt_at,
+                "last_run": None, "last_status": "pending", "runs": 0,
+            }
+        (d / "batch.json").write_text(json.dumps({"jobs": jobs}))
+
+        calls = []
+
+        def interrupting_execute(job):
+            calls.append(job["input"])
+            if job["input"] == "second":
+                raise KeyboardInterrupt("simulated interruption")
+            return True
+
+        with patch.object(batch_mod, "_execute_job", side_effect=interrupting_execute), \
+                self.assertRaises(KeyboardInterrupt):
+            run_due_batch_jobs(d, now=interrupt_at)
+
+        self.assertEqual(calls, ["first", "second"])
+        saved = json.loads((d / "batch.json").read_text())
+        self.assertEqual(saved["jobs"]["first"]["last_run"], interrupt_at)
+        self.assertEqual(saved["jobs"]["first"]["last_status"], "success")
+        self.assertEqual(saved["jobs"]["first"]["runs"], 1)
+        self.assertIsNone(saved["jobs"]["second"]["last_run"])
+        self.assertEqual(saved["jobs"]["second"]["last_status"], "pending")
+        self.assertEqual(saved["jobs"]["second"]["runs"], 0)
+
+        calls.clear()
+
+        def clean_execute(job):
+            calls.append(job["input"])
+            return True
+
+        with patch.object(batch_mod, "_execute_job", side_effect=clean_execute):
+            results = run_due_batch_jobs(d, now=interrupt_at + 1)
+
+        self.assertEqual(calls, ["second"])
+        self.assertEqual([r["name"] for r in results], ["second"])
 
 
 class TestRunDueWarmup(unittest.TestCase):

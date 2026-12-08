@@ -150,10 +150,9 @@ def run_due_batch_jobs(state_dir: Path | None = None,
         job["last_run"] = now
         job["last_status"] = "success" if success else "failed"
         job["runs"] = job.get("runs", 0) + 1
+        atomic_write_text(path, json.dumps(db, indent=2, ensure_ascii=False))
         results.append({"name": name, "success": success, "elapsed_s": elapsed})
 
-    if results:
-        atomic_write_text(path, json.dumps(db, indent=2, ensure_ascii=False))
     return results
 
 
