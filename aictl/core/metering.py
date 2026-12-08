@@ -213,11 +213,13 @@ class TokenMeter:
         so a windowed weighted service is simply not expressible from them.
 
         Read from the tail, newest first, under two caps so the cost cannot
-        grow with the log. If either cap is hit before the window is covered,
-        the result is marked `complete=False` — the caller then has partial
-        data and knows it, rather than a confident-looking undercount. Callers
-        that throttle must fall back to cumulative in that case: deferring a
-        tenant on a window you failed to measure is worse than not deferring.
+        grow with the log. The scan cannot stop at the first record older than
+        the cutoff: file order is append order, not timestamp order, and a
+        clock step can leave an in-window record behind an older-stamped one.
+        The caps are therefore a bound on scan work, not only on in-window
+        events. If either cap is hit before the bounded tail is covered, the
+        result is marked `complete=False` — the caller then has partial data
+        and knows it, rather than a confident-looking undercount.
         """
         from aictl.core.constants import (
             METERING_WINDOW_MAX_EVENTS,
@@ -242,13 +244,13 @@ class TokenMeter:
             if start > 0 and lines:
                 lines.pop(0)          # a partial line the seek cut in half
             truncated = start > 0
-            reached_start = True
+            tail_covered = True
             for raw in reversed(lines):
                 if not raw.strip():
                     continue
                 if scanned >= cap_events:
                     complete = False
-                    reached_start = False
+                    tail_covered = False
                     break
                 try:
                     event = json.loads(raw)
@@ -259,8 +261,11 @@ class TokenMeter:
                 scanned += 1
                 timestamp = float(event.get("timestamp", 0.0))
                 if timestamp < cutoff:
-                    reached_start = True
-                    break
+                    # Older than the window, but not a stop condition: a later
+                    # line in append order can carry an older timestamp after
+                    # a clock step, while an earlier line can still belong to
+                    # the window. Only the byte/event caps may end the scan.
+                    continue
                 if timestamp > now:
                     # The window ends at `now`, so an event after it is outside
                     # by definition. Reachable without any hand-editing: the
@@ -280,10 +285,10 @@ class TokenMeter:
                 bucket[0] += int(event.get("prompt_tokens", 0) or 0)
                 bucket[1] += int(event.get("completion_tokens", 0) or 0)
             else:
-                # Ran out of lines without crossing the cutoff. That only
-                # covers the window if we read the whole file.
-                reached_start = not truncated
-            if not reached_start:
+                # Ran out of lines, so the bounded tail was fully inspected.
+                # That covers the window only if we read the whole file.
+                tail_covered = not truncated
+            if not tail_covered:
                 complete = False
         except FileNotFoundError:
             # No log yet: an empty window is the truthful answer, and it is
