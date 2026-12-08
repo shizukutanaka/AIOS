@@ -1,8 +1,11 @@
 """Tests for OTel GenAI Semantic Conventions."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -90,6 +93,64 @@ class TestSpanFromProxy(unittest.TestCase):
         resp = {"model": "llama3", "choices": [], "usage": {}}
         span = span_from_proxy_request(req, resp)
         self.assertEqual(span.operation, "completion")
+
+
+class TestGenAISpanAppendRecovery(unittest.TestCase):
+    def test_record_after_torn_final_line_is_readable(self):
+        """A post-crash span must not be glued onto the torn final line."""
+        from aictl.daemon.proxy import ProxyHandler
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            spans_path = state_dir / "genai_spans.jsonl"
+            before = {
+                "request_model": "before-crash",
+                "ttft_ms": 100.0,
+                "output_tokens": 10,
+                "start_time_ns": 1,
+                "end_time_ns": 2_000_000_000,
+            }
+            torn = {
+                "request_model": "torn-write",
+                "ttft_ms": 100.0,
+                "output_tokens": 10,
+                "start_time_ns": 1,
+                "end_time_ns": 2_000_000_000,
+                "padding": "x" * 80,
+            }
+            torn_bytes = json.dumps(torn).encode()
+            spans_path.write_bytes(
+                json.dumps(before).encode() + b"\n"
+                + torn_bytes[:len(torn_bytes) // 2]
+            )
+
+            handler = ProxyHandler.__new__(ProxyHandler)
+            handler.store = SimpleNamespace(dir=state_dir)
+            decision = SimpleNamespace(
+                selected_engine="vllm", endpoint="http://engine", score=0.9,
+            )
+            response = json.dumps({
+                "model": "after-crash",
+                "choices": [],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+            }).encode()
+            handler._record_genai_span(
+                {"model": "after-crash", "prompt": "hello"},
+                response, decision, 1_000_000_000, 2_000_000_000,
+            )
+
+            parsed = []
+            for line in spans_path.read_text().splitlines():
+                try:
+                    parsed.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+
+            models = [span.get("request_model") for span in parsed]
+            self.assertEqual(len(parsed), 2)
+            self.assertIn("before-crash", models)
+            self.assertIn("after-crash", models)
+            self.assertNotIn("torn-write", models)
 
 
 class TestOTelValue(unittest.TestCase):
