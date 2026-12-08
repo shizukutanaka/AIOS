@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -132,6 +133,58 @@ class TestAPIKeyManager(unittest.TestCase):
         ok3, msg = self.mgr.check_rate_limit(k)
         self.assertFalse(ok3)
         self.assertIn("exceeded", msg.lower())
+
+    def test_rate_limit_survives_wall_clock_forward_jump(self):
+        _, key = self.mgr.generate_key("clock-forward", rate_limit_rpm=1)
+        wall = [1_000.0]
+        mono = [500.0]
+        with patch("time.time", lambda: wall[0]), patch("time.monotonic", lambda: mono[0]):
+            ok1, _ = self.mgr.check_rate_limit(key)
+            self.assertTrue(ok1)
+            ok2, _ = self.mgr.check_rate_limit(key)
+            self.assertFalse(ok2)
+
+            wall[0] += 3600
+            mono[0] += 1
+            ok3, _ = self.mgr.check_rate_limit(key)
+            self.assertFalse(ok3)
+
+    def test_rate_limit_recovers_after_wall_clock_rewind(self):
+        _, key = self.mgr.generate_key("clock-rewind", rate_limit_rpm=1)
+        wall = [1_000.0]
+        mono = [500.0]
+        with patch("time.time", lambda: wall[0]), patch("time.monotonic", lambda: mono[0]):
+            ok1, _ = self.mgr.check_rate_limit(key)
+            self.assertTrue(ok1)
+            ok2, _ = self.mgr.check_rate_limit(key)
+            self.assertFalse(ok2)
+
+            wall[0] -= 3600
+            mono[0] += 61
+            ok3, _ = self.mgr.check_rate_limit(key)
+            self.assertTrue(ok3)
+
+    def test_rate_limit_window_starts_at_first_request(self):
+        _, key = self.mgr.generate_key("mono-epoch", rate_limit_rpm=1)
+        mono = [1.0]
+        with patch("time.monotonic", lambda: mono[0]):
+            ok1, _ = self.mgr.check_rate_limit(key)
+            self.assertTrue(ok1)
+            mono[0] += 59
+            ok2, _ = self.mgr.check_rate_limit(key)
+            self.assertFalse(ok2)
+            mono[0] += 1.1
+            ok3, _ = self.mgr.check_rate_limit(key)
+            self.assertTrue(ok3)
+
+    def test_rate_limit_is_shared_across_manager_instances(self):
+        _, key = self.mgr.generate_key("shared-window", rate_limit_rpm=1)
+        ok1, _ = self.mgr.check_rate_limit(key)
+        self.assertTrue(ok1)
+
+        other = KeyManager(self.tmp)
+        ok2, _ = other.check_rate_limit(key)
+        self.assertFalse(ok2)
 
     def test_list_keys(self):
         self.mgr.generate_key("key1")
