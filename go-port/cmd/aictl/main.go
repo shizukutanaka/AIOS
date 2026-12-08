@@ -10,9 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -561,20 +564,67 @@ func cmdConfig() *cobra.Command {
 		Short: "Show current configuration",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store := getStore()
-			node, _ := store.LoadNode()
-			if jsonFlag {
-				return printJSON(node)
+			cfg, _ := store.LoadConfig()
+			if cfg.Fallback.APIKey != "" {
+				cfg.Fallback.APIKey = "***REDACTED***"
 			}
-			printKV([][2]string{
-				{"Node ID", node.NodeID},
-				{"Profile", node.Profile},
-				{"Mode", node.Mode},
-				{"Version", node.Version},
-			})
+			if jsonFlag {
+				return printJSON(cfg)
+			}
+			printConfigText(cfg)
 			return nil
 		},
 	})
 	return cmd
+}
+
+func pythonScalar(value interface{}) string {
+	switch v := value.(type) {
+	case bool:
+		if v {
+			return "True"
+		}
+		return "False"
+	case int:
+		return strconv.Itoa(v)
+	case float64:
+		if v == math.Trunc(v) && math.Abs(v) < 1e15 {
+			return strconv.FormatFloat(v, 'f', 1, 64)
+		}
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	case string:
+		return v
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func printConfigScalar(key string, value interface{}) {
+	fmt.Printf("  %s = %s\n", key, pythonScalar(value))
+}
+
+func printConfigText(cfg *state.Config) {
+	printConfigFields("", reflect.ValueOf(cfg).Elem())
+}
+
+func printConfigFields(prefix string, value reflect.Value) {
+	valueType := value.Type()
+	for i := 0; i < value.NumField(); i++ {
+		name := strings.Split(valueType.Field(i).Tag.Get("json"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		key := name
+		if prefix != "" {
+			key = prefix + "." + name
+		}
+		field := value.Field(i)
+		if field.Kind() == reflect.Struct {
+			printConfigFields(key, field)
+		} else {
+			printConfigScalar(key, field.Interface())
+		}
+	}
 }
 
 // ── net ────────────────────────────────────────────────
