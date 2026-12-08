@@ -16,7 +16,7 @@ import time
 from aictl.core.output import ok, err, warn, print_json
 from aictl.core.state import StateStore, StackEntry
 from aictl.stack.manifest import parse_file, StackParseError
-from aictl.stack.orchestrator import apply_stack
+from aictl.stack.orchestrator import apply_stack, errored_services, stack_status_for_results
 from aictl.stack.quadlet import generate_quadlets, write_quadlets, reload_systemd
 
 
@@ -113,9 +113,13 @@ def _apply_direct(args: argparse.Namespace, manifest: Any, store: Any, dry: Any)
     """Apply a stack directly without Quadlet."""
     file_path = getattr(args, "file", "")
     results = apply_stack(manifest, dry_run=dry)
+    errored = errored_services(results)
+    failed = bool(errored) and not dry
+    succeeded = len(results) - len(errored)
+    outcome_status = "dry-run" if dry else stack_status_for_results(results)
     entry = StackEntry(
         name=manifest.name, file=file_path, applied_at=time.time(),
-        status="running" if not dry else "dry-run",
+        status=outcome_status,
         services=[{"name": r.name, "status": r.status, "endpoint": r.endpoint} for r in results],
     )
     if not dry:
@@ -123,11 +127,17 @@ def _apply_direct(args: argparse.Namespace, manifest: Any, store: Any, dry: Any)
 
     if getattr(args, "json", False):
         print_json({"stack": manifest.name, "mode": "direct",
+                     "success": not failed, "status": outcome_status,
                      "services": [r.__dict__ for r in results]})
-        return 0
+        return 1 if failed else 0
 
     label = "[DRY RUN] " if dry else ""
-    ok(f"{label}Stack '{manifest.name}' applied (direct)")
+    if failed:
+        action = "partially applied" if succeeded else "failed to apply"
+        err(f"{label}Stack '{manifest.name}' {action} "
+            f"({succeeded}/{len(results)} services)")
+    else:
+        ok(f"{label}Stack '{manifest.name}' applied (direct)")
     for r in results:
         icon = "\u2713" if r.status in ("running", "starting", "dry-run") else "\u2717"
         ep = f" \u2192 {r.endpoint}" if r.endpoint else ""
@@ -139,7 +149,7 @@ def _apply_direct(args: argparse.Namespace, manifest: Any, store: Any, dry: Any)
         on_stack_applied(manifest.name, file_path, mode="direct",
                          services=len(results), state_dir=store.dir)
 
-    return 0
+    return 1 if failed else 0
 
 
 def _apply_quadlet(args: argparse.Namespace, manifest: Any, store: Any, dry: Any) -> int:
