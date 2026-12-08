@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import argparse
+import math
 
 from pathlib import Path
 
@@ -216,11 +217,45 @@ def _print_nested(d: Any, prefix: Any="") -> None:
             print(f"  {key} = {v}")
 
 
+def _is_finite_number(value: Any) -> bool:
+    """Whether value is a real, finite JSON number (bool is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _validate_config(config: Any) -> list[str]:
     """Return a list of validation problems for the config (empty = valid)."""
     from dataclasses import asdict
     problems: list[str] = []
     d = asdict(config)
+
+    # Non-finite floats are valid Python conversions and valid input to
+    # Python's non-strict JSON parser, but they are not meaningful operational
+    # bounds. Reject them before range checks: comparisons against NaN are
+    # false, while positive infinity satisfies every lower-only bound.
+    slo_values = d.get("slo", {})
+    float_values = {
+        "slo.ttft_p95_ms": slo_values.get("ttft_p95_ms"),
+        "slo.itl_p95_ms": slo_values.get("itl_p95_ms"),
+        "slo.tokens_per_sec_min": slo_values.get("tokens_per_sec_min"),
+        "slo.error_rate_max": slo_values.get("error_rate_max"),
+        "slo.kv_cache_max": slo_values.get("kv_cache_max"),
+        "slo.psi_memory_some_max": slo_values.get("psi_memory_some_max"),
+        "fair_share_yield_ratio": d.get("fair_share_yield_ratio"),
+        "fair_share_window_seconds": d.get("fair_share_window_seconds"),
+        "fair_share_queue_timeout_seconds": d.get("fair_share_queue_timeout_seconds"),
+        "cache_similarity_floor": d.get("cache_similarity_floor"),
+        "route_knn_min_agreement": d.get("route_knn_min_agreement"),
+    }
+    invalid_floats: set[str] = set()
+    for label, value in float_values.items():
+        if not _is_finite_number(value):
+            problems.append(f"{label} must be a finite number, got {value!r}")
+            invalid_floats.add(label)
 
     # trust_policy must be one of the valid values
     valid_policies = {"enforce", "warn", "disabled"}
@@ -251,24 +286,26 @@ def _validate_config(config: Any) -> list[str]:
 
     # A yield ratio at or below 1.0 would defer anyone even marginally above
     # an even split — including, at exactly 1.0, nearly everyone at once.
-    try:
-        ratio = float(d.get("fair_share_yield_ratio", 2.0))
-        if ratio <= 1.0:
-            problems.append(f"fair_share_yield_ratio must be > 1.0, got {ratio}")
-    except (TypeError, ValueError):
-        problems.append("fair_share_yield_ratio must be a number, got "
-                        f"{d.get('fair_share_yield_ratio')!r}")
+    if "fair_share_yield_ratio" not in invalid_floats:
+        try:
+            ratio = float(d.get("fair_share_yield_ratio", 2.0))
+            if ratio <= 1.0:
+                problems.append(f"fair_share_yield_ratio must be > 1.0, got {ratio}")
+        except (TypeError, ValueError, OverflowError):
+            problems.append("fair_share_yield_ratio must be a number, got "
+                            f"{d.get('fair_share_yield_ratio')!r}")
 
     # A negative window is meaningless; 0 is the documented "cumulative" escape
     # hatch, so it must not be rejected along with it.
-    try:
-        window = float(d.get("fair_share_window_seconds", 3600.0))
-        if window < 0:
-            problems.append(
-                f"fair_share_window_seconds must be >= 0 (0 = cumulative), got {window}")
-    except (TypeError, ValueError):
-        problems.append("fair_share_window_seconds must be a number, got "
-                        f"{d.get('fair_share_window_seconds')!r}")
+    if "fair_share_window_seconds" not in invalid_floats:
+        try:
+            window = float(d.get("fair_share_window_seconds", 3600.0))
+            if window < 0:
+                problems.append(
+                    f"fair_share_window_seconds must be >= 0 (0 = cumulative), got {window}")
+        except (TypeError, ValueError, OverflowError):
+            problems.append("fair_share_window_seconds must be a number, got "
+                            f"{d.get('fair_share_window_seconds')!r}")
 
     # FairQueue bounds
     if not isinstance(d.get("fair_share_queue_enabled", False), bool):
@@ -281,14 +318,15 @@ def _validate_config(config: Any) -> list[str]:
     except (TypeError, ValueError):
         problems.append("fair_share_queue_max_depth must be an integer, got "
                         f"{d.get('fair_share_queue_max_depth')!r}")
-    try:
-        qtimeout = float(d.get("fair_share_queue_timeout_seconds", 10.0))
-        if qtimeout <= 0:
-            problems.append(
-                f"fair_share_queue_timeout_seconds must be > 0, got {qtimeout}")
-    except (TypeError, ValueError):
-        problems.append("fair_share_queue_timeout_seconds must be a number, got "
-                        f"{d.get('fair_share_queue_timeout_seconds')!r}")
+    if "fair_share_queue_timeout_seconds" not in invalid_floats:
+        try:
+            qtimeout = float(d.get("fair_share_queue_timeout_seconds", 10.0))
+            if qtimeout <= 0:
+                problems.append(
+                    f"fair_share_queue_timeout_seconds must be > 0, got {qtimeout}")
+        except (TypeError, ValueError, OverflowError):
+            problems.append("fair_share_queue_timeout_seconds must be a number, got "
+                            f"{d.get('fair_share_queue_timeout_seconds')!r}")
     try:
         max_conc = int(d.get("fair_share_max_concurrent", 8))
         if max_conc < 1:
@@ -305,7 +343,8 @@ def _validate_config(config: Any) -> list[str]:
     # below) would match everything indiscriminately, and cosine similarity
     # for these embeddings never exceeds 1.0.
     floor = d.get("cache_similarity_floor", 0.92)
-    if not (0.0 < floor <= 1.0):
+    if ("cache_similarity_floor" not in invalid_floats
+            and not (0.0 < floor <= 1.0)):
         problems.append(f"cache_similarity_floor must be in (0.0, 1.0], got {floor!r}")
 
     # guard_model_check_endpoint, if set, must be http/https -- urllib's
@@ -328,7 +367,8 @@ def _validate_config(config: Any) -> list[str]:
     if not (1 <= k <= 30):
         problems.append(f"route_knn_k must be in [1, 30], got {k!r}")
     min_agreement = d.get("route_knn_min_agreement", 0.8)
-    if not (0.5 < min_agreement <= 1.0):
+    if ("route_knn_min_agreement" not in invalid_floats
+            and not (0.5 < min_agreement <= 1.0)):
         problems.append(f"route_knn_min_agreement must be in (0.5, 1.0], got {min_agreement!r}")
 
     # rerank_endpoint, if set, must be http/https -- same file:// concern as
@@ -359,7 +399,7 @@ def _validate_config(config: Any) -> list[str]:
         ("tokens_per_sec_min", "slo.tokens_per_sec_min"),
     ]:
         val = slo.get(field_name, 1)
-        if val <= 0:
+        if label not in invalid_floats and val <= 0:
             problems.append(f"{label} must be > 0, got {val}")
 
     for field_name, label in [
@@ -367,7 +407,7 @@ def _validate_config(config: Any) -> list[str]:
         ("kv_cache_max", "slo.kv_cache_max"),
     ]:
         val = slo.get(field_name, 0.5)
-        if not (0.0 < val <= 1.0):
+        if label not in invalid_floats and not (0.0 < val <= 1.0):
             problems.append(f"{label} must be in (0, 1], got {val}")
 
     # model_cache_dir must be writable if set
