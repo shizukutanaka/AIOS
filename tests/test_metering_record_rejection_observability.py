@@ -232,6 +232,48 @@ class TestLegacyQuarantinePrometheusVisibility(unittest.TestCase):
             "# TYPE aios_metering_legacy_minute_quarantined_events gauge", text)
         self.assertNotIn(entity, text)
 
+    def test_prometheus_exposes_quarantine_reasons_by_label(self):
+        import time
+        with tempfile.TemporaryDirectory() as metrics_dir, \
+                tempfile.TemporaryDirectory() as ambient_dir:
+            state_dir = Path(metrics_dir)
+            entity = "legacy-entity-should-not-appear"
+            now = time.time()
+            (state_dir / "metering.json").write_text(json.dumps({
+                entity: {
+                    "entity_id": entity,
+                    "entity_type": "apikey",
+                    "quota_tokens_per_minute": 100,
+                    "last_request_at": now - 30,
+                }
+            }))
+            events = [
+                {"timestamp": now - 30, "entity_id": entity,
+                 "model": "m", "prompt_tokens": 40, "completion_tokens": 10},
+                {"timestamp": now - 25, "entity_id": entity,
+                 "model": "m", "prompt_tokens": 10.9, "completion_tokens": 0},
+                {"timestamp": "not-a-timestamp-xyz", "entity_id": entity,
+                 "model": "m", "prompt_tokens": 10, "completion_tokens": 0},
+            ]
+            (state_dir / "metering_log.jsonl").write_text(
+                "".join(json.dumps(e) + "\n" for e in events))
+
+            env = {"AIOS_STATE_DIR": ambient_dir,
+                   "AICTL_STATE_DIR": ambient_dir}
+            with patch.dict(os.environ, env):
+                from aictl.core.state import StateStore
+                from aictl.metrics.prometheus import generate_metrics_text
+                text = generate_metrics_text(StateStore(state_dir))
+
+        by_reason = "aios_metering_legacy_minute_quarantined_events_by_reason"
+        self.assertIn(f"# TYPE {by_reason} gauge", text)
+        self.assertIn(f'{by_reason}{{reason="invalid_token_count"}} 1', text)
+        self.assertIn(f'{by_reason}{{reason="invalid_timestamp"}} 1', text)
+        # Labels come only from the closed reason set: no event value
+        # (the raw timestamp string) and no entity identifier leaks.
+        self.assertNotIn(entity, text)
+        self.assertNotIn("not-a-timestamp-xyz", text)
+
 
 if __name__ == "__main__":
     unittest.main()
