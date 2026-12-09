@@ -144,6 +144,16 @@ class TokenBucket:
     # against partial evidence, so it fails that check closed until the
     # window expires and this flips back to True on the reset.
     minute_window_complete: bool = True
+    # How many log events were quarantined while rebuilding this window
+    # (see _reconstruct_minute_windows). The count is positional, like the
+    # taint itself: it charges only events against the current window, so
+    # it is nonzero exactly when quarantine is (part of) why the window is
+    # incomplete. It is operator observability — the bool alone cannot say
+    # whether one event or a thousand were lost — persisted with the
+    # bucket so the status surfaces that already carry
+    # minute_window_complete show the scale alongside it, and cleared by
+    # record() together with the window reset.
+    minute_window_quarantined_events: int = 0
 
 
 @dataclass(frozen=True)
@@ -339,6 +349,7 @@ class TokenMeter:
                 bucket.minute_start = now
                 bucket.tokens_this_minute = 0
                 bucket.minute_window_complete = True
+                bucket.minute_window_quarantined_events = 0
 
             # Check quotas BEFORE recording
             if bucket.quota_tokens_per_day > 0:
@@ -586,8 +597,16 @@ class TokenMeter:
         return round(input_cost + output_cost, 4)
 
     def _reconstruct_minute_windows(
-            self, entity_ids: set[str]) -> dict[str, tuple[float, int, bool]]:
+            self, entity_ids: set[str]) -> dict[str, tuple[float, int, bool, int]]:
         """Rebuild legacy per-minute windows from the metering log.
+
+        Returns (window start, tokens in window, window complete,
+        quarantined events) per entity. The count charges quarantined
+        events against the window they taint — it resets when a newer
+        window supersedes the tainted one, matching the taint — so an
+        operator can tell how much evidence a window lost, not only that
+        it lost some. In the truncated-tail case the count covers the
+        tail's final window grouping, like the total it accompanies.
 
         Policy for pre-minute-tracking buckets is quarantine, chosen over
         the alternatives the data rules out:
@@ -635,6 +654,7 @@ class TokenMeter:
         starts: dict[str, float | None] = {entity: None for entity in entity_ids}
         totals = {entity: 0 for entity in entity_ids}
         tainted = {entity: False for entity in entity_ids}
+        quarantined = {entity: 0 for entity in entity_ids}
         last_seen: dict[str, float | None] = {entity: None for entity in entity_ids}
         try:
             size = self._log_path.stat().st_size
@@ -643,9 +663,9 @@ class TokenMeter:
                 log.seek(offset)
                 chunk = log.read()
         except FileNotFoundError:
-            return {entity: (0.0, 0, True) for entity in entity_ids}
+            return {entity: (0.0, 0, True, 0) for entity in entity_ids}
         except OSError:
-            return {entity: (0.0, 0, False) for entity in entity_ids}
+            return {entity: (0.0, 0, False, 0) for entity in entity_ids}
         lines = chunk.split(b"\n")
         truncated = offset > 0
         if truncated and lines:
@@ -665,6 +685,7 @@ class TokenMeter:
                 # Attributable to this entity but unplaceable in any
                 # window: the current window's evidence is incomplete.
                 tainted[entity] = True
+                quarantined[entity] += 1
                 continue
             seen = last_seen[entity]
             if seen is None or timestamp > seen:
@@ -674,24 +695,27 @@ class TokenMeter:
                 starts[entity] = timestamp
                 totals[entity] = 0
                 tainted[entity] = False
+                quarantined[entity] = 0
             prompt_tokens = _finite_token_count(
                 event.get("prompt_tokens"), METERING_EVENT_TOKENS_MAX)
             completion_tokens = _finite_token_count(
                 event.get("completion_tokens"), METERING_EVENT_TOKENS_MAX)
             if prompt_tokens is None or completion_tokens is None:
                 tainted[entity] = True
+                quarantined[entity] += 1
                 continue
             totals[entity] += prompt_tokens + completion_tokens
-        result: dict[str, tuple[float, int, bool]] = {}
+        result: dict[str, tuple[float, int, bool, int]] = {}
         for entity in entity_ids:
             if truncated:
                 anchor = last_seen[entity]
                 result[entity] = (anchor if anchor is not None else 0.0,
-                                  totals[entity], False)
+                                  totals[entity], False, quarantined[entity])
                 continue
             start = starts[entity]
             result[entity] = (start if start is not None else 0.0,
-                              totals[entity], not tainted[entity])
+                              totals[entity], not tainted[entity],
+                              quarantined[entity])
         return result
 
     def _load_buckets(self) -> dict[str, TokenBucket]:
@@ -711,6 +735,7 @@ class TokenMeter:
                 "first_request_at", "last_request_at", "quota_tokens_per_day",
                 "quota_tokens_per_month", "quota_tokens_per_minute", "tokens_today",
                 "tokens_this_month", "tokens_this_minute", "minute_start",
+                "minute_window_quarantined_events",
             }
             buckets: dict[str, TokenBucket] = {}
             legacy_entities: set[str] = set()
@@ -740,12 +765,13 @@ class TokenMeter:
                     continue
             if legacy_entities:
                 by_entity = {bucket.entity_id: bucket for bucket in buckets.values()}
-                for entity, (minute_start, tokens, complete) in self._reconstruct_minute_windows(legacy_entities).items():
+                for entity, (minute_start, tokens, complete, quarantined) in self._reconstruct_minute_windows(legacy_entities).items():
                     bucket = by_entity.get(entity)
                     if bucket is not None:
                         bucket.minute_start = minute_start
                         bucket.tokens_this_minute = tokens
                         bucket.minute_window_complete = complete
+                        bucket.minute_window_quarantined_events = quarantined
                         if not complete and bucket.minute_start == 0.0:
                             # The log offered no usable window anchor (its
                             # attributable events were unplaceable, or it

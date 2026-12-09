@@ -184,5 +184,54 @@ class TestProxyRejectionVisibility(IsolatedStateTestCase):
         self.assertNotIn("metrics-model-should-not-appear", text)
 
 
+class TestLegacyQuarantinePrometheusVisibility(unittest.TestCase):
+    """The legacy-reconstruction counterpart of the rejection aggregate:
+    prometheus carries how many entities sit on an incomplete rebuilt
+    minute window and how many log events quarantine charged against
+    those windows — counts only, never entity identifiers."""
+
+    def test_prometheus_exposes_legacy_quarantine_gauges(self):
+        import time
+        with tempfile.TemporaryDirectory() as metrics_dir, \
+                tempfile.TemporaryDirectory() as ambient_dir:
+            state_dir = Path(metrics_dir)
+            entity = "legacy-entity-should-not-appear"
+            now = time.time()
+            (state_dir / "metering.json").write_text(json.dumps({
+                entity: {
+                    "entity_id": entity,
+                    "entity_type": "apikey",
+                    "quota_tokens_per_minute": 100,
+                    "last_request_at": now - 30,
+                }
+            }))
+            events = [
+                {"timestamp": now - 30, "entity_id": entity,
+                 "model": "m", "prompt_tokens": 40, "completion_tokens": 10},
+                {"timestamp": now - 25, "entity_id": entity,
+                 "model": "m", "prompt_tokens": 10.9, "completion_tokens": 0},
+                {"timestamp": now - 20, "entity_id": entity,
+                 "model": "m", "prompt_tokens": "5000",
+                 "completion_tokens": 0},
+            ]
+            (state_dir / "metering_log.jsonl").write_text(
+                "".join(json.dumps(e) + "\n" for e in events))
+
+            env = {"AIOS_STATE_DIR": ambient_dir,
+                   "AICTL_STATE_DIR": ambient_dir}
+            with patch.dict(os.environ, env):
+                from aictl.core.state import StateStore
+                from aictl.metrics.prometheus import generate_metrics_text
+                text = generate_metrics_text(StateStore(state_dir))
+
+        self.assertIn("aios_metering_legacy_minute_windows_incomplete 1", text)
+        self.assertIn("aios_metering_legacy_minute_quarantined_events 2", text)
+        self.assertIn(
+            "# TYPE aios_metering_legacy_minute_windows_incomplete gauge", text)
+        self.assertIn(
+            "# TYPE aios_metering_legacy_minute_quarantined_events gauge", text)
+        self.assertNotIn(entity, text)
+
+
 if __name__ == "__main__":
     unittest.main()
