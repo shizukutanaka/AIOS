@@ -165,6 +165,20 @@ def _emit_value_prop_metrics(lines: list[str], state_dir: Any = None) -> None:
         _gauge(lines, "aios_metering_legacy_minute_quarantined_events",
                "Log events quarantined in entities' current legacy minute windows",
                sum(b.minute_window_quarantined_events for b in buckets))
+        # The same quarantined events broken down by the validation each
+        # failed, aggregated across entities like the total above. Labels
+        # come from the closed _QUARANTINE_REASONS set in metering, so
+        # cardinality is bounded and no event value can leak into a label.
+        by_reason = "aios_metering_legacy_minute_quarantined_events_by_reason"
+        lines.append(f"# HELP {by_reason} "
+                     "Log events quarantined in legacy minute windows by validation failed")
+        lines.append(f"# TYPE {by_reason} gauge")
+        reason_totals: dict[str, int] = {}
+        for b in buckets:
+            for reason, count in b.minute_window_quarantine_reasons.items():
+                reason_totals[reason] = reason_totals.get(reason, 0) + count
+        for reason, count in sorted(reason_totals.items()):
+            lines.append(f'{by_reason}{{reason="{_escape_label(reason)}"}} {count}')
     except Exception:
         pass  # metering store may be empty; skip silently
 

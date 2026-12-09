@@ -468,6 +468,123 @@ class TestLegacyReconstructionQuarantineVisibility(unittest.TestCase):
             self.assertEqual(usage.tokens_this_minute, 50)
             self.assertEqual(usage.minute_window_quarantined_events, 1)
 
+    def test_quarantine_reasons_split_by_failed_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, now - 20, "5000", 0),
+                _raw_event(entity, "soon", 10, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # The total says how much evidence was lost; the reasons say
+            # which validation each lost event failed, and they sum to it.
+            self.assertEqual(usage.minute_window_quarantined_events, 3)
+            self.assertEqual(usage.minute_window_quarantine_reasons,
+                             {"invalid_timestamp": 1,
+                              "invalid_token_count": 2})
+            self.assertEqual(
+                sum(usage.minute_window_quarantine_reasons.values()),
+                usage.minute_window_quarantined_events)
+
+    def test_quarantine_reasons_in_superseded_window_are_not_charged(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 300, "x", 0),
+                _raw_event(entity, now - 30, 40, 10)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # Positional like the count: the superseded window's reasons
+            # are not charged against the current, complete window.
+            self.assertTrue(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantine_reasons, {})
+
+    def test_quarantine_reasons_round_trip_through_a_save(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, "soon", 10, 0),
+                _raw_event(entity, now - 30, 40, 10)])
+            meter.set_quota(entity, per_day=1000)
+            stored = json.loads((state_dir / "metering.json").read_text())
+            self.assertEqual(
+                stored[entity]["minute_window_quarantine_reasons"],
+                {"invalid_timestamp": 1, "invalid_token_count": 1})
+            usage = TokenMeter(state_dir).get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.minute_window_quarantine_reasons,
+                             {"invalid_timestamp": 1,
+                              "invalid_token_count": 1})
+
+    def test_quarantine_reasons_are_type_guarded(self):
+        bad_values = [
+            "many",
+            ["invalid_timestamp"],
+            {"raw_event_value": 1},
+            {"invalid_timestamp": "one"},
+            {"invalid_timestamp": True},
+            {"invalid_timestamp": -1},
+            {"invalid_timestamp": 1.5},
+        ]
+        for bad in bad_values:
+            with self.subTest(bad=bad), \
+                    tempfile.TemporaryDirectory() as td:
+                state_dir, entity = Path(td), "legacy-key"
+                _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+                stored = json.loads((state_dir / "metering.json").read_text())
+                stored[entity]["tokens_this_minute"] = 0
+                stored[entity]["minute_start"] = time.time()
+                stored[entity]["minute_window_complete"] = True
+                stored[entity]["minute_window_quarantined_events"] = 0
+                stored[entity]["minute_window_quarantine_reasons"] = bad
+                (state_dir / "metering.json").write_text(json.dumps(stored))
+                self.assertIsNone(TokenMeter(state_dir).get_usage(entity))
+
+    def test_quarantine_reasons_clear_when_the_window_heals(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 90, "x", 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.minute_window_quarantine_reasons,
+                             {"invalid_token_count": 1})
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+            healed = meter.get_usage(entity)
+            self.assertIsNotNone(healed)
+            self.assertTrue(healed.minute_window_complete)
+            self.assertEqual(healed.minute_window_quarantined_events, 0)
+            self.assertEqual(healed.minute_window_quarantine_reasons, {})
+
+    def test_truncated_tail_reports_quarantine_reasons(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            lines = [
+                _raw_event("other-key", now - 3600, 1, 1),
+                _raw_event("other-key", now - 3500, 1, 1),
+                _raw_event("other-key", now - 3400, 1, 1),
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 20, "x", 0),
+            ]
+            meter = self._legacy_meter(state_dir, entity, lines)
+            size = sum(len(line.encode("utf-8")) + 1 for line in lines)
+            head = sum(len(line.encode("utf-8")) + 1 for line in lines[:2])
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            size - head):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.minute_window_quarantined_events, 1)
+            self.assertEqual(usage.minute_window_quarantine_reasons,
+                             {"invalid_token_count": 1})
+
 
 class TestLegacyReconstructionScanCap(unittest.TestCase):
     """The reconstruction scan is bounded to a tail of the log, like

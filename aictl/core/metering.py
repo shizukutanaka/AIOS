@@ -68,6 +68,20 @@ _RECORD_REJECTION_REASONS = frozenset({
 })
 
 
+# Closed set of aggregate labels for legacy-reconstruction quarantine
+# (see _reconstruct_minute_windows). One label per validation an event can
+# fail once it is attributable to an entity: its timestamp is not a finite
+# number, so it cannot be placed in any window, or one of its token counts
+# fails the readers' canonical rule. Fixed for the same two reasons as
+# _RECORD_REJECTION_REASONS: bounded Prometheus label cardinality, and a
+# corrupt/hand-edited bucket file cannot turn a key into a side channel
+# for entity ids or raw event values.
+_QUARANTINE_REASONS = frozenset({
+    "invalid_timestamp",
+    "invalid_token_count",
+})
+
+
 def _finite_number(value: object) -> TypeGuard[int | float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -154,6 +168,15 @@ class TokenBucket:
     # minute_window_complete show the scale alongside it, and cleared by
     # record() together with the window reset.
     minute_window_quarantined_events: int = 0
+    # The same quarantined events broken down by which validation they
+    # failed (labels from _QUARANTINE_REASONS; only nonzero reasons are
+    # present, and the values sum to minute_window_quarantined_events).
+    # The total alone cannot say whether the window lost evidence to
+    # unplaceable timestamps or to corrupt token counts — the difference
+    # between a clock/logging defect upstream and damaged usage records —
+    # so the breakdown rides alongside it through the same surfaces.
+    # Counts and fixed labels only, never event values or identifiers.
+    minute_window_quarantine_reasons: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -350,6 +373,7 @@ class TokenMeter:
                 bucket.tokens_this_minute = 0
                 bucket.minute_window_complete = True
                 bucket.minute_window_quarantined_events = 0
+                bucket.minute_window_quarantine_reasons = {}
 
             # Check quotas BEFORE recording
             if bucket.quota_tokens_per_day > 0:
@@ -597,16 +621,21 @@ class TokenMeter:
         return round(input_cost + output_cost, 4)
 
     def _reconstruct_minute_windows(
-            self, entity_ids: set[str]) -> dict[str, tuple[float, int, bool, int]]:
+            self, entity_ids: set[str]
+            ) -> dict[str, tuple[float, int, bool, int, dict[str, int]]]:
         """Rebuild legacy per-minute windows from the metering log.
 
         Returns (window start, tokens in window, window complete,
-        quarantined events) per entity. The count charges quarantined
-        events against the window they taint — it resets when a newer
-        window supersedes the tainted one, matching the taint — so an
-        operator can tell how much evidence a window lost, not only that
-        it lost some. In the truncated-tail case the count covers the
-        tail's final window grouping, like the total it accompanies.
+        quarantined events, quarantine reasons) per entity. The count
+        charges quarantined events against the window they taint — it
+        resets when a newer window supersedes the tainted one, matching
+        the taint — so an operator can tell how much evidence a window
+        lost, not only that it lost some. The reasons break that count
+        down by the validation each event failed (labels from
+        _QUARANTINE_REASONS, nonzero only, summing to the count), with
+        the same positional semantics. In the truncated-tail case the
+        count covers the tail's final window grouping, like the total it
+        accompanies.
 
         Policy for pre-minute-tracking buckets is quarantine, chosen over
         the alternatives the data rules out:
@@ -655,6 +684,8 @@ class TokenMeter:
         totals = {entity: 0 for entity in entity_ids}
         tainted = {entity: False for entity in entity_ids}
         quarantined = {entity: 0 for entity in entity_ids}
+        quarantine_reasons: dict[str, dict[str, int]] = {
+            entity: {} for entity in entity_ids}
         last_seen: dict[str, float | None] = {entity: None for entity in entity_ids}
         try:
             size = self._log_path.stat().st_size
@@ -663,9 +694,9 @@ class TokenMeter:
                 log.seek(offset)
                 chunk = log.read()
         except FileNotFoundError:
-            return {entity: (0.0, 0, True, 0) for entity in entity_ids}
+            return {entity: (0.0, 0, True, 0, {}) for entity in entity_ids}
         except OSError:
-            return {entity: (0.0, 0, False, 0) for entity in entity_ids}
+            return {entity: (0.0, 0, False, 0, {}) for entity in entity_ids}
         lines = chunk.split(b"\n")
         truncated = offset > 0
         if truncated and lines:
@@ -686,6 +717,9 @@ class TokenMeter:
                 # window: the current window's evidence is incomplete.
                 tainted[entity] = True
                 quarantined[entity] += 1
+                reasons = quarantine_reasons[entity]
+                reasons["invalid_timestamp"] = \
+                    reasons.get("invalid_timestamp", 0) + 1
                 continue
             seen = last_seen[entity]
             if seen is None or timestamp > seen:
@@ -696,6 +730,7 @@ class TokenMeter:
                 totals[entity] = 0
                 tainted[entity] = False
                 quarantined[entity] = 0
+                quarantine_reasons[entity] = {}
             prompt_tokens = _finite_token_count(
                 event.get("prompt_tokens"), METERING_EVENT_TOKENS_MAX)
             completion_tokens = _finite_token_count(
@@ -703,19 +738,23 @@ class TokenMeter:
             if prompt_tokens is None or completion_tokens is None:
                 tainted[entity] = True
                 quarantined[entity] += 1
+                reasons = quarantine_reasons[entity]
+                reasons["invalid_token_count"] = \
+                    reasons.get("invalid_token_count", 0) + 1
                 continue
             totals[entity] += prompt_tokens + completion_tokens
-        result: dict[str, tuple[float, int, bool, int]] = {}
+        result: dict[str, tuple[float, int, bool, int, dict[str, int]]] = {}
         for entity in entity_ids:
             if truncated:
                 anchor = last_seen[entity]
                 result[entity] = (anchor if anchor is not None else 0.0,
-                                  totals[entity], False, quarantined[entity])
+                                  totals[entity], False, quarantined[entity],
+                                  quarantine_reasons[entity])
                 continue
             start = starts[entity]
             result[entity] = (start if start is not None else 0.0,
                               totals[entity], not tainted[entity],
-                              quarantined[entity])
+                              quarantined[entity], quarantine_reasons[entity])
         return result
 
     def _load_buckets(self) -> dict[str, TokenBucket]:
@@ -754,6 +793,15 @@ class TokenMeter:
                 if any(field in v and not isinstance(v[field], str)
                        for field in ("today_date", "month_date")):
                     continue
+                if "minute_window_quarantine_reasons" in v:
+                    stored_reasons = v["minute_window_quarantine_reasons"]
+                    if not isinstance(stored_reasons, dict) or any(
+                            reason not in _QUARANTINE_REASONS
+                            or isinstance(count, bool)
+                            or not isinstance(count, int)
+                            or count < 0
+                            for reason, count in stored_reasons.items()):
+                        continue
                 try:
                     buckets[k] = TokenBucket(**{
                         key: val for key, val in v.items()
@@ -765,13 +813,15 @@ class TokenMeter:
                     continue
             if legacy_entities:
                 by_entity = {bucket.entity_id: bucket for bucket in buckets.values()}
-                for entity, (minute_start, tokens, complete, quarantined) in self._reconstruct_minute_windows(legacy_entities).items():
+                for entity, (minute_start, tokens, complete, quarantined,
+                             reasons) in self._reconstruct_minute_windows(legacy_entities).items():
                     bucket = by_entity.get(entity)
                     if bucket is not None:
                         bucket.minute_start = minute_start
                         bucket.tokens_this_minute = tokens
                         bucket.minute_window_complete = complete
                         bucket.minute_window_quarantined_events = quarantined
+                        bucket.minute_window_quarantine_reasons = reasons
                         if not complete and bucket.minute_start == 0.0:
                             # The log offered no usable window anchor (its
                             # attributable events were unplaceable, or it
