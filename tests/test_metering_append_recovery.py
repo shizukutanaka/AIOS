@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -321,6 +322,150 @@ class TestLegacyReconstructionQuarantine(unittest.TestCase):
             stored[entity]["minute_window_complete"] = "yes"
             (state_dir / "metering.json").write_text(json.dumps(stored))
             self.assertIsNone(TokenMeter(state_dir).get_usage(entity))
+
+
+class TestLegacyReconstructionScanCap(unittest.TestCase):
+    """The reconstruction scan is bounded to a tail of the log, like
+    window_usage(): a tail that cannot reach the start of the file yields
+    a partial window, which is marked incomplete so record() fails the
+    per-minute quota check closed instead of enforcing a partial sum."""
+
+    def _meter_with_log(self, state_dir: Path, entity: str,
+                        lines: list[str]) -> TokenMeter:
+        _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+        _write_raw_log(state_dir, lines)
+        return TokenMeter(state_dir)
+
+    @staticmethod
+    def _written_size(lines: list[str]) -> int:
+        return sum(len(line.encode("utf-8")) + 1 for line in lines)
+
+    def test_truncated_tail_marks_window_incomplete_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            lines = [
+                _raw_event("other-key", now - 3600, 1, 1),
+                _raw_event("other-key", now - 3500, 1, 1),
+                _raw_event("other-key", now - 3400, 1, 1),
+                _raw_event(entity, now - 300, 7, 3),
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 20, 1, 1),
+            ]
+            meter = self._meter_with_log(state_dir, entity, lines)
+            # The tail covers the entity's windows but not the head of the
+            # file, so the rebuilt window is a partial answer.
+            cap = self._written_size(lines) - self._written_size(lines[:2])
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            cap):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 52)
+            self.assertFalse(usage.minute_window_complete)
+            # 52 + 20 fits the quota of 100 numerically, but the window is
+            # known-partial, so admission fails closed while it is live.
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            cap):
+                self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_log_exactly_at_cap_is_complete_and_exact(self):
+        lines_for = lambda now: [  # noqa: E731 - small local builder
+            _raw_event("legacy-key", now - 30, 40, 10),
+            _raw_event("legacy-key", now - 20, 1, 1),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            lines = lines_for(time.time())
+            meter = self._meter_with_log(state_dir, entity, lines)
+            size = self._written_size(lines)
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            size):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 52)
+            self.assertTrue(usage.minute_window_complete)
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            size):
+                self.assertTrue(meter.record(entity, "m", 20, 0))
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            lines = lines_for(time.time())
+            meter = self._meter_with_log(state_dir, entity, lines)
+            size = self._written_size(lines)
+            # One byte less and the tail no longer reaches the first line:
+            # the same log now reports an incomplete window.
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            size - 1):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+
+    def test_huge_log_with_default_cap_is_bounded_and_incomplete(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            filler = _raw_event("other-key", now - 3600, 1, 1)
+            lines = [filler] * 40_000 + [
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 20, 1, 1),
+            ]
+            # Sanity: the log really exceeds the production tail cap.
+            self.assertGreater(self._written_size(lines),
+                               4 * 1024 * 1024)
+            meter = self._meter_with_log(state_dir, entity, lines)
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 52)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_truncated_tail_anchors_incomplete_window_at_last_activity(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            lines = [
+                _raw_event(entity, now - 119, 1, 0),   # window A start
+                _raw_event(entity, now - 60, 30, 0),   # window A, 59s on
+                _raw_event(entity, now - 58, 2, 0),    # window B start
+            ]
+            meter = self._meter_with_log(state_dir, entity, lines)
+            # Full-scan truth: the final window is B alone.
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertTrue(usage.minute_window_complete)
+            self.assertEqual(usage.tokens_this_minute, 2)
+            self.assertAlmostEqual(usage.minute_start, now - 58, delta=1.0)
+            # Cut the tail into the middle of the window-A start line. A
+            # tail-local scan groups the surviving two events into one
+            # window starting at now-60 with a merged total of 32 — neither
+            # value is the true final window's. The reported window must
+            # be incomplete and anchored at the last logged activity
+            # (now-58), so the fail-closed period covers window B's whole
+            # remaining life instead of expiring at now-60 + 60s.
+            size = self._written_size(lines)
+            cap = size - (len(lines[0].encode("utf-8")) + 1) + 5
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            cap):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.tokens_this_minute, 32)
+            self.assertAlmostEqual(usage.minute_start, now - 58, delta=1.0)
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            cap):
+                self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_unreadable_log_is_an_incomplete_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+            # A directory where the log should be makes the read fail with
+            # an OSError that is not FileNotFoundError.
+            (state_dir / "metering_log.jsonl").mkdir()
+            usage = TokenMeter(state_dir).get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 0)
+            self.assertFalse(usage.minute_window_complete)
 
 
 if __name__ == "__main__":

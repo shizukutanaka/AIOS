@@ -19,7 +19,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TypeGuard, TypedDict
 
-from aictl.core.constants import METERING_EVENT_TOKENS_MAX
+from aictl.core.constants import (
+    METERING_EVENT_TOKENS_MAX,
+    METERING_WINDOW_TAIL_BYTES,
+)
 from aictl.core.filelock import file_lock
 
 
@@ -612,17 +615,41 @@ class TokenMeter:
         entity's) taint nothing. A missing log is complete by definition
         (there is no usage to rebuild, as in `window_usage()`); any other
         read failure leaves every requested window incomplete.
+
+        The scan itself is bounded the same way `window_usage()` bounds
+        its read: only the last METERING_WINDOW_TAIL_BYTES of the log are
+        inspected, so the cost cannot grow with the unbounded log (a
+        read-everything scan of a 170MB log measured ~12s and ~225MB of
+        RSS in a clean process, repaid on every load for as long as the
+        store stays legacy, since read-only loads never save). A tail
+        that reaches the start of the file reproduces the full scan
+        exactly. A truncated tail cannot: its local grouping may merge
+        the tail of the previous window into the final one, so neither
+        the rebuilt start nor the rebuilt total is the true final
+        window's. Every requested window is therefore marked incomplete,
+        and its anchor is moved to the entity's last logged activity —
+        the true window start is never after that, so the fail-closed
+        period covers the true window's whole remaining life rather than
+        expiring early on a start the scan cannot support.
         """
         starts: dict[str, float | None] = {entity: None for entity in entity_ids}
         totals = {entity: 0 for entity in entity_ids}
         tainted = {entity: False for entity in entity_ids}
+        last_seen: dict[str, float | None] = {entity: None for entity in entity_ids}
         try:
+            size = self._log_path.stat().st_size
             with open(self._log_path, "rb") as log:
-                lines = log.readlines()
+                offset = max(0, size - METERING_WINDOW_TAIL_BYTES)
+                log.seek(offset)
+                chunk = log.read()
         except FileNotFoundError:
             return {entity: (0.0, 0, True) for entity in entity_ids}
         except OSError:
             return {entity: (0.0, 0, False) for entity in entity_ids}
+        lines = chunk.split(b"\n")
+        truncated = offset > 0
+        if truncated and lines:
+            lines.pop(0)          # a partial line the seek cut in half
         for raw in lines:
             try:
                 event = json.loads(raw)
@@ -639,6 +666,9 @@ class TokenMeter:
                 # window: the current window's evidence is incomplete.
                 tainted[entity] = True
                 continue
+            seen = last_seen[entity]
+            if seen is None or timestamp > seen:
+                last_seen[entity] = timestamp
             start = starts[entity]
             if start is None or timestamp - start >= 60:
                 starts[entity] = timestamp
@@ -654,6 +684,11 @@ class TokenMeter:
             totals[entity] += prompt_tokens + completion_tokens
         result: dict[str, tuple[float, int, bool]] = {}
         for entity in entity_ids:
+            if truncated:
+                anchor = last_seen[entity]
+                result[entity] = (anchor if anchor is not None else 0.0,
+                                  totals[entity], False)
+                continue
             start = starts[entity]
             result[entity] = (start if start is not None else 0.0,
                               totals[entity], not tainted[entity])
