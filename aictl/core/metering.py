@@ -76,6 +76,23 @@ _RECORD_REJECTION_REASONS = frozenset({
 # _RECORD_REJECTION_REASONS: bounded Prometheus label cardinality, and a
 # corrupt/hand-edited bucket file cannot turn a key into a side channel
 # for entity ids or raw event values.
+#
+# Unlike record() rejections, quarantine counts are deliberately NOT
+# accumulated into a persistent aggregate. The asymmetry is principled:
+# a rejection happens once, at write time, and the rejected record is
+# written nowhere else, so metering_rejections.json is its only trace.
+# Quarantine is derived state — _reconstruct_minute_windows re-derives
+# the counts from the append-only log on every load, idempotently, and
+# the quarantined events themselves stay in that log, re-derivable at
+# any time. A counter incremented at derivation time would count loads,
+# not events; folding the derived count in only at save time would need
+# two-file atomicity for an advisory number. The population is also
+# closed: record() canonicalizes everything it writes, so only legacy
+# (pre-minute-tracking) reconstruction can quarantine, and while an
+# entity stays legacy the window-scoped count and reasons below are
+# re-derived and surfaced on every load. They clear only when the
+# window heals — the fail-closed episode they describe is over, and the
+# historical events remain in the log for anyone who needs them.
 _QUARANTINE_REASONS = frozenset({
     "invalid_timestamp",
     "invalid_token_count",
