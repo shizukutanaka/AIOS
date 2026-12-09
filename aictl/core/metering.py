@@ -133,6 +133,14 @@ class TokenBucket:
     today_date: str = ""
     month_date: str = ""
     minute_start: float = 0.0        # epoch seconds of the current 60s window
+    # Whether tokens_this_minute is complete evidence. Only a legacy bucket
+    # (written before minute tracking existed) can load with False: its
+    # window is rebuilt from the metering log, and log events that fail
+    # validation are quarantined instead of counted, which leaves the
+    # rebuilt window partial. record() cannot verify the per-minute quota
+    # against partial evidence, so it fails that check closed until the
+    # window expires and this flips back to True on the reset.
+    minute_window_complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -327,6 +335,7 @@ class TokenMeter:
             if bucket.minute_start == 0.0 or now - bucket.minute_start >= 60:
                 bucket.minute_start = now
                 bucket.tokens_this_minute = 0
+                bucket.minute_window_complete = True
 
             # Check quotas BEFORE recording
             if bucket.quota_tokens_per_day > 0:
@@ -338,6 +347,8 @@ class TokenMeter:
                     return False  # Monthly quota exceeded
 
             if bucket.quota_tokens_per_minute > 0:
+                if not bucket.minute_window_complete:
+                    return False  # Legacy minute window is partial evidence
                 if bucket.tokens_this_minute + total > bucket.quota_tokens_per_minute:
                     return False  # Per-minute rate limit exceeded
 
@@ -571,45 +582,81 @@ class TokenMeter:
         output_cost = (bucket.completion_tokens / 1_000_000) * price_per_million_output
         return round(input_cost + output_cost, 4)
 
-    def _reconstruct_minute_windows(self, entity_ids: set[str]) -> dict[str, tuple[float, int]]:
+    def _reconstruct_minute_windows(
+            self, entity_ids: set[str]) -> dict[str, tuple[float, int, bool]]:
+        """Rebuild legacy per-minute windows from the metering log.
+
+        Policy for pre-minute-tracking buckets is quarantine, chosen over
+        the alternatives the data rules out:
+
+        - Strict reject (dropping the bucket or failing the load) would
+          also drop the cumulative usage and the entity's configured
+          quotas stored in the same bucket; a dropped quota reads as
+          unlimited, which fails far more open than the defect it fixes.
+        - Normalize (the previous `max(0, int(value))`) silently rewrote
+          stored values — negative counts clamped, fractional counts
+          truncated into an undercount — the same silent-substitution
+          pattern `window_usage()` and `record()` validation removed.
+
+        So each event is validated with the readers' canonical rule
+        (`_finite_token_count` against METERING_EVENT_TOKENS_MAX). A valid
+        event counts exactly as recorded. An event attributable to one of
+        the entities whose timestamp or token counts fail validation is
+        quarantined: it contributes nothing, and the window it belongs to
+        is marked incomplete, so `record()` fails the per-minute quota
+        check closed until that window expires instead of enforcing
+        against a partial sum. Taint is positional, matching the
+        append-order window grouping: an invalid event in a superseded
+        window does not taint the final one, and lines that cannot be
+        attributed to an entity (undecodable, non-object, another
+        entity's) taint nothing. A missing log is complete by definition
+        (there is no usage to rebuild, as in `window_usage()`); any other
+        read failure leaves every requested window incomplete.
+        """
         starts: dict[str, float | None] = {entity: None for entity in entity_ids}
         totals = {entity: 0 for entity in entity_ids}
+        tainted = {entity: False for entity in entity_ids}
         try:
             with open(self._log_path, "rb") as log:
-                for raw in log:
-                    try:
-                        event = json.loads(raw)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    entity = event.get("entity_id")
-                    if not isinstance(entity, str) or entity not in starts:
-                        continue
-                    timestamp = event.get("timestamp")
-                    if not _finite_number(timestamp):
-                        continue
-                    amounts: list[int] = []
-                    valid = True
-                    for field_name in ("prompt_tokens", "completion_tokens"):
-                        value = event.get(field_name)
-                        if not _finite_number(value):
-                            valid = False
-                            break
-                        amounts.append(max(0, int(value)))
-                    if not valid:
-                        continue
-                    start = starts[entity]
-                    if start is None or timestamp - start >= 60:
-                        starts[entity] = timestamp
-                        totals[entity] = 0
-                    totals[entity] += sum(amounts)
+                lines = log.readlines()
+        except FileNotFoundError:
+            return {entity: (0.0, 0, True) for entity in entity_ids}
         except OSError:
-            pass
-        result: dict[str, tuple[float, int]] = {}
+            return {entity: (0.0, 0, False) for entity in entity_ids}
+        for raw in lines:
+            try:
+                event = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            entity = event.get("entity_id")
+            if not isinstance(entity, str) or entity not in starts:
+                continue
+            timestamp = event.get("timestamp")
+            if not _finite_number(timestamp):
+                # Attributable to this entity but unplaceable in any
+                # window: the current window's evidence is incomplete.
+                tainted[entity] = True
+                continue
+            start = starts[entity]
+            if start is None or timestamp - start >= 60:
+                starts[entity] = timestamp
+                totals[entity] = 0
+                tainted[entity] = False
+            prompt_tokens = _finite_token_count(
+                event.get("prompt_tokens"), METERING_EVENT_TOKENS_MAX)
+            completion_tokens = _finite_token_count(
+                event.get("completion_tokens"), METERING_EVENT_TOKENS_MAX)
+            if prompt_tokens is None or completion_tokens is None:
+                tainted[entity] = True
+                continue
+            totals[entity] += prompt_tokens + completion_tokens
+        result: dict[str, tuple[float, int, bool]] = {}
         for entity in entity_ids:
             start = starts[entity]
-            result[entity] = (start if start is not None else 0.0, totals[entity])
+            result[entity] = (start if start is not None else 0.0,
+                              totals[entity], not tainted[entity])
         return result
 
     def _load_buckets(self) -> dict[str, TokenBucket]:
@@ -637,6 +684,9 @@ class TokenMeter:
                     continue
                 if "entity_type" in v and not isinstance(v["entity_type"], str):
                     continue
+                if "minute_window_complete" in v and \
+                        not isinstance(v["minute_window_complete"], bool):
+                    continue
                 if any(field in v and
                        (isinstance(v[field], bool) or not isinstance(v[field], (int, float)))
                        for field in numeric_fields):
@@ -655,11 +705,19 @@ class TokenMeter:
                     continue
             if legacy_entities:
                 by_entity = {bucket.entity_id: bucket for bucket in buckets.values()}
-                for entity, (minute_start, tokens) in self._reconstruct_minute_windows(legacy_entities).items():
+                for entity, (minute_start, tokens, complete) in self._reconstruct_minute_windows(legacy_entities).items():
                     bucket = by_entity.get(entity)
                     if bucket is not None:
                         bucket.minute_start = minute_start
                         bucket.tokens_this_minute = tokens
+                        bucket.minute_window_complete = complete
+                        if not complete and bucket.minute_start == 0.0:
+                            # The log offered no usable window anchor (its
+                            # attributable events were unplaceable, or it
+                            # could not be read). Anchor the fail-closed
+                            # window at the bucket's own last activity so
+                            # it still expires on evidence, not load time.
+                            bucket.minute_start = bucket.last_request_at
             return buckets
         except (json.JSONDecodeError, OSError, AttributeError, TypeError):
             return {}
