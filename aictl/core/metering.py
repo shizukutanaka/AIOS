@@ -96,9 +96,17 @@ class WindowedUsage:
     decoded or validated. Records with valid out-of-window timestamps are
     boundary-filtered before payload validation, so they are not included.
     `exclusion_reasons` breaks that total down by stable machine-readable
-    reason; each excluded record contributes to exactly one reason. Both
-    fields are additive observability: the meanings of `complete` and
-    `events_scanned` are unchanged.
+    reason; each excluded record contributes to exactly one reason.
+
+    `scan_incomplete_reasons` separately names scan-level causes of an
+    incomplete result: `byte_cap` when the configured tail byte cap left part
+    of the log unread, `event_cap` when the event scan cap ended the scan, and
+    `os_error` when the log could not be read. The byte-cap reason includes the
+    tail truncation caused by seeking into the middle of the log; it is not an
+    independent completeness path. These are scan facts rather than per-record
+    counts, so they are represented as a deterministic list and can coexist.
+    All three fields are additive observability: the meanings of `complete`
+    and `events_scanned` are unchanged.
     """
     buckets: dict[str, WindowBucket]
     window_seconds: float
@@ -106,6 +114,7 @@ class WindowedUsage:
     events_scanned: int
     events_excluded: int = 0
     exclusion_reasons: dict[str, int] = field(default_factory=dict)
+    scan_incomplete_reasons: list[str] = field(default_factory=list)
 
     def as_list(self) -> list[WindowBucket]:
         return list(self.buckets.values())
@@ -116,6 +125,7 @@ class WindowedUsage:
                 "events_scanned": self.events_scanned,
                 "events_excluded": self.events_excluded,
                 "exclusion_reasons": dict(self.exclusion_reasons),
+                "scan_incomplete_reasons": list(self.scan_incomplete_reasons),
                 "entities": len(self.buckets)}
 
 
@@ -267,6 +277,7 @@ class TokenMeter:
         complete = True
         events_excluded = 0
         exclusion_reasons: dict[str, int] = {}
+        scan_incomplete_reasons: set[str] = set()
 
         def note_excluded(reason: str) -> None:
             nonlocal events_excluded
@@ -283,6 +294,8 @@ class TokenMeter:
             if start > 0 and lines:
                 lines.pop(0)          # a partial line the seek cut in half
             truncated = start > 0
+            if truncated:
+                scan_incomplete_reasons.add("byte_cap")
             tail_covered = True
             for raw in reversed(lines):
                 if not raw.strip():
@@ -290,6 +303,7 @@ class TokenMeter:
                 if scanned >= cap_events:
                     complete = False
                     tail_covered = False
+                    scan_incomplete_reasons.add("event_cap")
                     break
                 scanned += 1
                 try:
@@ -367,14 +381,16 @@ class TokenMeter:
             # complete — there genuinely is no usage in it.
             return WindowedUsage({}, window_seconds, True, 0)
         except OSError:
-            return WindowedUsage({}, window_seconds, False, 0)
+            return WindowedUsage({}, window_seconds, False, 0,
+                                 scan_incomplete_reasons=["os_error"])
 
         return WindowedUsage(
             {name: WindowBucket(name, counts[0], counts[1])
              for name, counts in totals.items()},
             window_seconds, complete, scanned,
             events_excluded=events_excluded,
-            exclusion_reasons=exclusion_reasons)
+            exclusion_reasons=exclusion_reasons,
+            scan_incomplete_reasons=sorted(scan_incomplete_reasons))
 
     def get_usage(self, entity_id: str) -> TokenBucket | None:
         """Get usage."""
