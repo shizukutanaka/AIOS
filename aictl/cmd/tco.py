@@ -384,8 +384,16 @@ def run_fairshare(args: argparse.Namespace) -> int:
     if windowed is not None:
         note = (f"  Window: last {window:.0f}s "
                 f"({windowed.events_scanned} events scanned)")
-        print(note if windowed.complete
-              else note + " — INCOMPLETE, some usage not counted")
+        if not windowed.complete:
+            note += " — INCOMPLETE, some usage not counted"
+            if windowed.events_excluded:
+                reasons = ", ".join(
+                    f"{reason}={count}"
+                    for reason, count in sorted(windowed.exclusion_reasons.items()))
+                plural = "" if windowed.events_excluded == 1 else "s"
+                note += (f" ({windowed.events_excluded} unusable record{plural} "
+                         f"excluded: {reasons})")
+        print(note)
 
     if report.entity_count == 0:
         warn("No metered entities yet — run some requests through aictl and retry.")
