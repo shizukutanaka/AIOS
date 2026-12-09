@@ -38,6 +38,10 @@ DEFAULT_HOST = DAEMON_HOST
 DEFAULT_PORT = DAEMON_PORT
 
 
+class _BodyError(ValueError):
+    """Request body could not be read as a JSON object (a client error)."""
+
+
 class AIOSHandler(BaseHTTPRequestHandler):
     """HTTP request handler for aiosd."""
 
@@ -73,7 +77,10 @@ class AIOSHandler(BaseHTTPRequestHandler):
             self._json_response({"error": "request body too large"}, 413)
             raise ValueError(f"request body {length} exceeds {MAX_REQUEST_BODY}")
         raw = self.rfile.read(length)
-        return json.loads(raw)
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise _BodyError("request body must be a JSON object")
+        return data
 
     def _get_report(self) -> RuntimeReport:
         """Retrieve and return the requested value."""
@@ -143,6 +150,10 @@ class AIOSHandler(BaseHTTPRequestHandler):
             except json.JSONDecodeError:
                 # Malformed request body — a client error, not a server crash.
                 self._json_response({"error": "invalid JSON in request body"}, 400)
+            except _BodyError as exc:
+                # Valid JSON but not an object — the same client-error class:
+                # answer 400 instead of dropping the request unanswered.
+                self._json_response({"error": str(exc)}, 400)
         else:
             self._json_response({"error": "not found", "path": path}, 404)
 

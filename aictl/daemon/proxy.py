@@ -26,6 +26,10 @@ from aictl.core.constants import PROXY_PORT, DAEMON_HOST
 _MAX_BODY_BYTES = 100 * 1024 * 1024  # 100 MB cap to prevent memory exhaustion
 
 
+class _BodyError(ValueError):
+    """Request body could not be read as a JSON object (a client error)."""
+
+
 def _retry_after() -> dict[str, str]:
     """Retry-After for a fair-share deferral.
 
@@ -60,12 +64,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return
 
-        if path in ("/v1/chat/completions", "/v1/completions"):
-            self._proxy_completion()
-        elif path == "/v1/embeddings":
-            self._proxy_embedding()
-        else:
-            self._error(404, "Not found")
+        try:
+            if path in ("/v1/chat/completions", "/v1/completions"):
+                self._proxy_completion()
+            elif path == "/v1/embeddings":
+                self._proxy_embedding()
+            else:
+                self._error(404, "Not found")
+        except json.JSONDecodeError:
+            # Malformed request body — a client error, not a dropped
+            # connection (aiosd answers the same case with 400).
+            self._error(400, "invalid JSON in request body")
+        except _BodyError as exc:
+            # Valid JSON but not an object — the same client-error class.
+            self._error(400, str(exc))
 
     def do_GET(self) -> None:
         """Do get."""
@@ -856,7 +868,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         length = min(length, _MAX_BODY_BYTES)
-        return json.loads(self.rfile.read(length))
+        data = json.loads(self.rfile.read(length))
+        if not isinstance(data, dict):
+            raise _BodyError("request body must be a JSON object")
+        return data
 
     def _json(self, status: int, data: Any,
               headers: dict[str, str] | None = None) -> None:
