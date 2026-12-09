@@ -81,8 +81,16 @@ FAIR_SHARE_WINDOW_SECONDS = 3600
 # not necessarily timestamp order, so outside-window events can consume scan
 # budget while the reader establishes what the bounded tail contains. If either
 # cap is reached before the tail is covered, the window is reported INCOMPLETE.
+# A non-empty record that cannot be decoded or validated also makes the
+# window incomplete when it leaves in-window usage unknowable; see metering.py.
 METERING_WINDOW_TAIL_BYTES = 4 * 1024 * 1024
 METERING_WINDOW_MAX_EVENTS = 20_000
+
+# Token counts are integer accounting quantities. This ceiling is not a model
+# or context-size policy: it keeps one corrupt event inside signed 64-bit
+# arithmetic/export range. Even that ceiling is orders of magnitude beyond a
+# legitimate single inference request, so real traffic is unaffected.
+METERING_EVENT_TOKENS_MAX = 2**63 - 1
 
 # vLLM OffloadingConnector (KV prefix-cache offload to pinned host memory).
 # cpu_bytes_to_use is PINNED (page-locked) host memory: it is unswappable and

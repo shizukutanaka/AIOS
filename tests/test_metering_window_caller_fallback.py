@@ -3,7 +3,8 @@
 `window_usage()` can tell exactly two things apart:
 
   * `complete=True` — the bounded tail covers the requested window;
-  * `complete=False` — caps prevented that coverage from being established.
+  * `complete=False` — caps or unusable records prevented that coverage
+    from being established.
 
 The proxy gate used to key only on whether the partial result was non-empty.
 That had two independent failures: an empty but complete window silently fell
@@ -135,6 +136,32 @@ class TestWindowCompletenessAtTheGate(IsolatedStateTestCase):
                         "the gate must not defer on a partial window that hid "
                         "the other tenant's service")
 
+    def test_a_corrupt_in_window_event_does_not_open_the_gate_by_crashing_the_read(self):
+        # Before per-event validation, a token count such as "bad" raised out
+        # of window_usage(); the proxy's broad fail-open exception wrapper then
+        # admitted the heavy tenant. Validation now marks the window incomplete
+        # instead, so the existing cumulative fallback remains authoritative.
+        now = time.time()
+        _write_bucket(self.state_dir, "heavy-hog", 1_000_000, 1_000_000)
+        _write_bucket(self.state_dir, "light", 3, 3)
+        _append_event(self.log_path, "light", now - 5, 1, 1)
+        event = {
+            "timestamp": now - 2,
+            "entity_id": "heavy-hog",
+            "model": "m",
+            "prompt_tokens": "bad",
+            "completion_tokens": 1,
+            "total_tokens": 2,
+        }
+        with open(self.log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(event) + "\n")
+
+        usage = self.meter.window_usage(3600)
+        admitted = self._admits("heavy-hog")
+
+        self.assertFalse(usage.complete)
+        self.assertNotIn("heavy-hog", usage.buckets)
+        self.assertFalse(admitted)
 
 if __name__ == "__main__":
     unittest.main()

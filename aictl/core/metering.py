@@ -28,6 +28,17 @@ def _finite_number(value: object) -> TypeGuard[int | float]:
     return isinstance(value, int) or math.isfinite(value)
 
 
+def _finite_token_count(value: object, maximum: int) -> int | None:
+    """Return an integral non-negative token count, or None when invalid."""
+    if not _finite_number(value):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    if value < 0 or value > maximum:
+        return None
+    return int(value)
+
+
 @dataclass
 class TokenBucket:
     """Token usage tracking for a single entity (apikey or tenant)."""
@@ -219,9 +230,16 @@ class TokenMeter:
         The caps are therefore a bound on scan work, not only on in-window
         events. If either cap is hit before the bounded tail is covered, the
         result is marked `complete=False` — the caller then has partial data
-        and knows it, rather than a confident-looking undercount.
+        and knows it, rather than a confident-looking undercount. Decoded
+        records whose values cannot be validated are excluded; when such a
+        record is inside the window (or cannot even be placed relative to it),
+        the result is likewise incomplete because usage coverage is unknown.
+        Undecodable non-empty lines are also incomplete evidence rather than
+        silently clean input: metering updates the cumulative bucket before
+        appending, so a crash-torn line may represent real usage.
         """
         from aictl.core.constants import (
+            METERING_EVENT_TOKENS_MAX,
             METERING_WINDOW_MAX_EVENTS,
             METERING_WINDOW_TAIL_BYTES,
         )
@@ -252,14 +270,29 @@ class TokenMeter:
                     complete = False
                     tail_covered = False
                     break
+                scanned += 1
                 try:
                     event = json.loads(raw)
                 except (ValueError, UnicodeDecodeError):
-                    continue          # a torn line; skip it, do not fail the read
-                if not isinstance(event, dict):
+                    # A torn or otherwise undecodable line may be usage that
+                    # was metered cumulatively before a crash interrupted the
+                    # append. Skip the bytes so one line cannot fail the whole
+                    # read, but do not claim the window is complete.
+                    complete = False
                     continue
-                scanned += 1
-                timestamp = float(event.get("timestamp", 0.0))
+                if not isinstance(event, dict):
+                    # A committed JSON value that is not a metering event
+                    # carries no timestamp by which it could be excluded. Its
+                    # coverage is likewise unknowable.
+                    complete = False
+                    continue
+                timestamp = event.get("timestamp")
+                if not _finite_number(timestamp):
+                    # The event cannot even be placed relative to [cutoff, now],
+                    # so it may represent uncounted in-window usage. Excluding
+                    # it is necessary but not sufficient: the answer is partial.
+                    complete = False
+                    continue
                 if timestamp < cutoff:
                     # Older than the window, but not a stop condition: a later
                     # line in append order can carry an older timestamp after
@@ -278,12 +311,25 @@ class TokenMeter:
                     # Skipped here, they re-enter the window on their own once
                     # the clock catches up to them.
                     continue
-                entity = str(event.get("entity_id", ""))
-                if not entity:
+                entity = event.get("entity_id")
+                if not isinstance(entity, str) or not entity:
+                    complete = False
+                    continue
+                prompt_tokens = _finite_token_count(
+                    event.get("prompt_tokens"), METERING_EVENT_TOKENS_MAX)
+                completion_tokens = _finite_token_count(
+                    event.get("completion_tokens"), METERING_EVENT_TOKENS_MAX)
+                if prompt_tokens is None or completion_tokens is None:
+                    # This is known in-window usage whose amount cannot be
+                    # trusted. Dropping the event keeps the arithmetic clean,
+                    # but the window no longer covers all usage, so callers
+                    # that enforce admission must use their incomplete-window
+                    # fallback rather than this partial answer.
+                    complete = False
                     continue
                 bucket = totals.setdefault(entity, [0, 0])
-                bucket[0] += int(event.get("prompt_tokens", 0) or 0)
-                bucket[1] += int(event.get("completion_tokens", 0) or 0)
+                bucket[0] += prompt_tokens
+                bucket[1] += completion_tokens
             else:
                 # Ran out of lines, so the bounded tail was fully inspected.
                 # That covers the window only if we read the whole file.
