@@ -154,6 +154,17 @@ def _emit_value_prop_metrics(lines: list[str], state_dir: Any = None) -> None:
         lines.append(f"# TYPE {by_reason} counter")
         for reason, count in sorted(rejections["reasons"].items()):
             lines.append(f'{by_reason}{{reason="{_escape_label(reason)}"}} {count}')
+
+        # Legacy minute-window evidence: how many entities are currently
+        # enforcing against an incomplete rebuilt window, and how many log
+        # events quarantine charged against those windows. Counts only —
+        # no entity identifiers, like the rejection aggregate above.
+        _gauge(lines, "aios_metering_legacy_minute_windows_incomplete",
+               "Entities whose current per-minute window is incomplete legacy evidence",
+               sum(1 for b in buckets if not b.minute_window_complete))
+        _gauge(lines, "aios_metering_legacy_minute_quarantined_events",
+               "Log events quarantined in entities' current legacy minute windows",
+               sum(b.minute_window_quarantined_events for b in buckets))
     except Exception:
         pass  # metering store may be empty; skip silently
 

@@ -324,6 +324,151 @@ class TestLegacyReconstructionQuarantine(unittest.TestCase):
             self.assertIsNone(TokenMeter(state_dir).get_usage(entity))
 
 
+class TestLegacyReconstructionQuarantineVisibility(unittest.TestCase):
+    """The quarantine policy's observability: minute_window_complete says
+    a rebuilt window lost evidence, and minute_window_quarantined_events
+    says how much. The count is positional like the taint — it charges
+    only the current window — and it persists with the bucket so the
+    status surfaces (meter --json, daemon status, MCP) that serialize
+    buckets carry it without new plumbing."""
+
+    def _legacy_meter(self, state_dir: Path, entity: str,
+                      lines: list[str] | None) -> TokenMeter:
+        _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+        if lines is not None:
+            _write_raw_log(state_dir, lines)
+        return TokenMeter(state_dir)
+
+    def test_quarantined_events_are_counted_for_the_current_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, now - 20, "5000", 0),
+                _raw_event(entity, now - 15, -5, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # The valid event still counts exactly; the three invalid ones
+            # are reported as quarantined instead of vanishing silently.
+            self.assertEqual(usage.tokens_this_minute, 50)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 3)
+
+    def test_unplaceable_events_are_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, "soon", 10, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 1)
+
+    def test_quarantined_event_in_superseded_window_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 300, "x", 0),
+                _raw_event(entity, now - 30, 40, 10)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # Positional, like the taint: the superseded window's loss is
+            # not charged against the current, complete window.
+            self.assertTrue(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 0)
+
+    def test_complete_window_reports_zero_quarantined(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertTrue(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 0)
+
+    def test_quarantine_count_round_trips_through_a_save(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, now - 20, "5000", 0),
+                _raw_event(entity, now - 30, 40, 10)])
+            # set_quota loads (reconstructing) and saves without touching
+            # the window, so the rebuilt count is what gets persisted.
+            meter.set_quota(entity, per_day=1000)
+            stored = json.loads((state_dir / "metering.json").read_text())
+            self.assertEqual(
+                stored[entity]["minute_window_quarantined_events"], 2)
+            # The saved bucket is current-schema, so a fresh load reads the
+            # count back from the file instead of reconstructing.
+            usage = TokenMeter(state_dir).get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 2)
+
+    def test_quarantine_count_is_type_guarded(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+            stored = json.loads((state_dir / "metering.json").read_text())
+            stored[entity]["tokens_this_minute"] = 0
+            stored[entity]["minute_start"] = time.time()
+            stored[entity]["minute_window_complete"] = True
+            stored[entity]["minute_window_quarantined_events"] = "many"
+            (state_dir / "metering.json").write_text(json.dumps(stored))
+            self.assertIsNone(TokenMeter(state_dir).get_usage(entity))
+
+    def test_quarantine_count_clears_when_the_window_heals(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 90, "x", 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.minute_window_quarantined_events, 1)
+            # The tainted window started 90s ago, so record() resets it —
+            # and the count, which describes that window, clears with it.
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+            healed = meter.get_usage(entity)
+            self.assertIsNotNone(healed)
+            self.assertTrue(healed.minute_window_complete)
+            self.assertEqual(healed.minute_window_quarantined_events, 0)
+
+    def test_truncated_tail_counts_quarantined_events_in_the_tail(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            lines = [
+                _raw_event("other-key", now - 3600, 1, 1),
+                _raw_event("other-key", now - 3500, 1, 1),
+                _raw_event("other-key", now - 3400, 1, 1),
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 20, "x", 0),
+            ]
+            meter = self._legacy_meter(state_dir, entity, lines)
+            size = sum(len(line.encode("utf-8")) + 1 for line in lines)
+            head = sum(len(line.encode("utf-8")) + 1 for line in lines[:2])
+            with mock.patch("aictl.core.metering.METERING_WINDOW_TAIL_BYTES",
+                            size - head):
+                usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # Incomplete because the tail is truncated; the count still
+            # reports the event the tail scan itself quarantined.
+            self.assertFalse(usage.minute_window_complete)
+            self.assertEqual(usage.tokens_this_minute, 50)
+            self.assertEqual(usage.minute_window_quarantined_events, 1)
+
+
 class TestLegacyReconstructionScanCap(unittest.TestCase):
     """The reconstruction scan is bounded to a tail of the log, like
     window_usage(): a tail that cannot reach the start of the file yields
