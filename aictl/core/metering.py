@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
@@ -90,11 +90,22 @@ class WindowBucket:
 
 @dataclass(frozen=True)
 class WindowedUsage:
-    """The result of a windowed read, including whether it is trustworthy."""
+    """The result of a windowed read, including whether it is trustworthy.
+
+    `events_excluded` counts only records excluded because they could not be
+    decoded or validated. Records with valid out-of-window timestamps are
+    boundary-filtered before payload validation, so they are not included.
+    `exclusion_reasons` breaks that total down by stable machine-readable
+    reason; each excluded record contributes to exactly one reason. Both
+    fields are additive observability: the meanings of `complete` and
+    `events_scanned` are unchanged.
+    """
     buckets: dict[str, WindowBucket]
     window_seconds: float
     complete: bool
     events_scanned: int
+    events_excluded: int = 0
+    exclusion_reasons: dict[str, int] = field(default_factory=dict)
 
     def as_list(self) -> list[WindowBucket]:
         return list(self.buckets.values())
@@ -103,6 +114,8 @@ class WindowedUsage:
         return {"window_seconds": self.window_seconds,
                 "complete": self.complete,
                 "events_scanned": self.events_scanned,
+                "events_excluded": self.events_excluded,
+                "exclusion_reasons": dict(self.exclusion_reasons),
                 "entities": len(self.buckets)}
 
 
@@ -252,6 +265,14 @@ class TokenMeter:
         totals: dict[str, list[int]] = {}
         scanned = 0
         complete = True
+        events_excluded = 0
+        exclusion_reasons: dict[str, int] = {}
+
+        def note_excluded(reason: str) -> None:
+            nonlocal events_excluded
+            events_excluded += 1
+            exclusion_reasons[reason] = exclusion_reasons.get(reason, 0) + 1
+
         try:
             size = self._log_path.stat().st_size
             with open(self._log_path, "rb") as handle:
@@ -279,12 +300,14 @@ class TokenMeter:
                     # append. Skip the bytes so one line cannot fail the whole
                     # read, but do not claim the window is complete.
                     complete = False
+                    note_excluded("undecodable_line")
                     continue
                 if not isinstance(event, dict):
                     # A committed JSON value that is not a metering event
                     # carries no timestamp by which it could be excluded. Its
                     # coverage is likewise unknowable.
                     complete = False
+                    note_excluded("non_object_event")
                     continue
                 timestamp = event.get("timestamp")
                 if not _finite_number(timestamp):
@@ -292,6 +315,7 @@ class TokenMeter:
                     # so it may represent uncounted in-window usage. Excluding
                     # it is necessary but not sufficient: the answer is partial.
                     complete = False
+                    note_excluded("invalid_timestamp")
                     continue
                 if timestamp < cutoff:
                     # Older than the window, but not a stop condition: a later
@@ -314,6 +338,7 @@ class TokenMeter:
                 entity = event.get("entity_id")
                 if not isinstance(entity, str) or not entity:
                     complete = False
+                    note_excluded("invalid_entity_id")
                     continue
                 prompt_tokens = _finite_token_count(
                     event.get("prompt_tokens"), METERING_EVENT_TOKENS_MAX)
@@ -326,6 +351,7 @@ class TokenMeter:
                     # that enforce admission must use their incomplete-window
                     # fallback rather than this partial answer.
                     complete = False
+                    note_excluded("invalid_token_counts")
                     continue
                 bucket = totals.setdefault(entity, [0, 0])
                 bucket[0] += prompt_tokens
@@ -346,7 +372,9 @@ class TokenMeter:
         return WindowedUsage(
             {name: WindowBucket(name, counts[0], counts[1])
              for name, counts in totals.items()},
-            window_seconds, complete, scanned)
+            window_seconds, complete, scanned,
+            events_excluded=events_excluded,
+            exclusion_reasons=exclusion_reasons)
 
     def get_usage(self, entity_id: str) -> TokenBucket | None:
         """Get usage."""
