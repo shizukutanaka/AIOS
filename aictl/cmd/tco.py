@@ -386,13 +386,19 @@ def run_fairshare(args: argparse.Namespace) -> int:
                 f"({windowed.events_scanned} events scanned)")
         if not windowed.complete:
             note += " — INCOMPLETE, some usage not counted"
+            details = []
+            if windowed.scan_incomplete_reasons:
+                details.append("scan incomplete: " +
+                               ", ".join(windowed.scan_incomplete_reasons))
             if windowed.events_excluded:
                 reasons = ", ".join(
                     f"{reason}={count}"
                     for reason, count in sorted(windowed.exclusion_reasons.items()))
                 plural = "" if windowed.events_excluded == 1 else "s"
-                note += (f" ({windowed.events_excluded} unusable record{plural} "
-                         f"excluded: {reasons})")
+                details.append(f"{windowed.events_excluded} unusable record{plural} "
+                               f"excluded: {reasons}")
+            if details:
+                note += " (" + "; ".join(details) + ")"
         print(note)
 
     if report.entity_count == 0:
