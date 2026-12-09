@@ -2,7 +2,7 @@
 
 ## Highlights
 
-- **4,399+ tests** (Python + Go), zero failures — run with `aictl gate`
+- **4,404+ tests** (Python + Go), zero failures — run with `aictl gate`
 - **Zero external Python dependencies** — stdlib only
 - **80 Python + 29 Go CLI commands**
 - **30 REST API endpoints**
