@@ -99,13 +99,17 @@ class VLLMAdapter:
             h.error = body[:200]
             return h
 
-        # Get models
+        # Get models. The except is deliberately wider than JSONDecodeError:
+        # a body that is valid JSON of the wrong shape (top-level array,
+        # non-object items) raises AttributeError/TypeError on .get — that is
+        # the same "unusable probe response" class and must be noted, not
+        # raised, or one engine's odd response aborts discovery for all.
         code, body = _http_get(f"{self.endpoint}/v1/models")
         if code == 200:
             try:
                 data = json.loads(body)
                 h.models = [m.get("id", "") for m in data.get("data", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         # Get version
@@ -113,7 +117,7 @@ class VLLMAdapter:
         if code == 200:
             try:
                 h.version = json.loads(body).get("version", "")
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return h
@@ -175,7 +179,7 @@ class OllamaAdapter:
             try:
                 data = json.loads(body)
                 h.models = [m.get("name", "") for m in data.get("models", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
         elif code > 0:
             h.reachable = True
@@ -189,7 +193,7 @@ class OllamaAdapter:
         if code == 200:
             try:
                 h.version = json.loads(body).get("version", "")
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return h
@@ -208,7 +212,7 @@ class OllamaAdapter:
                 for model in models:
                     vram = model.get("size_vram", 0)
                     m.vram_used_mb += vram // (1024 * 1024)
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return m
@@ -249,7 +253,7 @@ class SGLangAdapter:
             try:
                 data = json.loads(body)
                 h.models = [m.get("id", "") for m in data.get("data", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return h
@@ -326,7 +330,7 @@ class LMDeployAdapter:
             try:
                 data = json.loads(body)
                 h.models = [m.get("id", "") for m in data.get("data", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return h
@@ -373,7 +377,7 @@ class TensorRTLLMAdapter:
             try:
                 data = json.loads(body)
                 h.models = [m.get("id", "") for m in data.get("data", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
 
         return h
@@ -411,7 +415,7 @@ class LMStudioAdapter:
             try:
                 data = json.loads(body)
                 h.models = [m.get("id", "") for m in data.get("data", [])]
-            except (json.JSONDecodeError, KeyError) as _e:
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError) as _e:
                 _note_probe_error("probe", "", _e)  # logged, not raised
         elif code > 0:
             h.reachable = True

@@ -881,11 +881,22 @@ def _tool_guided(args: dict[str, Any]) -> dict[str, Any]:
 # ── JSON-RPC 2.0 Handler ──
 def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     """Handle a single JSON-RPC 2.0 request."""
+    # The stdio loop feeds us whatever JSON value a client sent. A non-object
+    # payload (array / scalar / null) has no method to dispatch on — answer
+    # with the JSON-RPC Invalid Request error instead of raising
+    # AttributeError, which used to kill the whole server process on a
+    # single bad line.
+    if not isinstance(request, dict):
+        return _error(None, -32600, "Invalid Request: expected a JSON object")
     method = request.get("method", "")
     if not isinstance(method, str):
         method = ""
     req_id = request.get("id")
     params = request.get("params", {})
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        return _error(req_id, -32602, "Invalid params: expected a JSON object")
 
     if method == "initialize":
         # Version negotiation: echo back the client's requested version if
@@ -1100,6 +1111,13 @@ def main() -> None:
                 sys.stdout.flush()
         except json.JSONDecodeError:
             err = _error(None, -32700, "Parse error")
+            sys.stdout.write(json.dumps(err) + "\n")
+            sys.stdout.flush()
+        except Exception:
+            # One request must never kill the stdio loop: a shape the
+            # dispatcher did not anticipate is an internal error for that
+            # request only, and later lines are still served.
+            err = _error(None, -32603, "Internal error")
             sys.stdout.write(json.dumps(err) + "\n")
             sys.stdout.flush()
 
