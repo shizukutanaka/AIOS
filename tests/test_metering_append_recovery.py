@@ -156,5 +156,172 @@ class TestLegacyMeteringMigration(unittest.TestCase):
             self.assertEqual(usage.minute_start, now)
 
 
+def _write_raw_log(state_dir: Path, lines: list[str]) -> None:
+    with open(state_dir / "metering_log.jsonl", "w", encoding="utf-8") as f:
+        for line in lines:
+            f.write(line + "\n")
+
+
+def _raw_event(entity: str, timestamp, prompt_tokens, completion_tokens) -> str:
+    return json.dumps({
+        "timestamp": timestamp, "entity_id": entity, "model": "legacy-model",
+        "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+    })
+
+
+class TestLegacyReconstructionQuarantine(unittest.TestCase):
+    """Legacy minute-window reconstruction follows the quarantine policy:
+    events that fail the readers' canonical validation contribute nothing
+    and mark the window incomplete, and record() fails the per-minute
+    quota check closed while that window is live."""
+
+    def _legacy_meter(self, state_dir: Path, entity: str,
+                      lines: list[str] | None) -> TokenMeter:
+        _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+        if lines is not None:
+            _write_raw_log(state_dir, lines)
+        return TokenMeter(state_dir)
+
+    def test_fractional_event_is_quarantined_not_truncated(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 10.9, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # Pre-fix this reconstructed 10 (truncated) and admitted more.
+            self.assertEqual(usage.tokens_this_minute, 0)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_string_token_event_no_longer_passes_quota_silently(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, "5000", 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 0)
+            self.assertFalse(usage.minute_window_complete)
+            # Pre-fix the event vanished and the quota check admitted this.
+            self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_negative_event_is_not_clamped_and_taints_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, -500, 0),
+                _raw_event(entity, now - 20, 10, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            # The valid event still counts exactly; the negative one is
+            # quarantined rather than clamped into the sum.
+            self.assertEqual(usage.tokens_this_minute, 10)
+            self.assertFalse(usage.minute_window_complete)
+            # 10 + 5 fits the quota numerically, but partial evidence must
+            # not be enforced as if it were complete.
+            self.assertFalse(meter.record(entity, "m", 5, 0))
+
+    def test_event_above_canonical_max_is_quarantined(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 2**63, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 0)
+            self.assertFalse(usage.minute_window_complete)
+            self.assertFalse(meter.record(entity, "m", 20, 0))
+
+    def test_event_at_canonical_max_is_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 2**63 - 1, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 2**63 - 1)
+            self.assertTrue(usage.minute_window_complete)
+
+    def test_invalid_event_in_superseded_window_does_not_taint(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 300, "x", 0),
+                _raw_event(entity, now - 30, 40, 10)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 50)
+            self.assertTrue(usage.minute_window_complete)
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+
+    def test_tainted_window_heals_after_expiry(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 90, "x", 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            # The tainted window started 90s ago, so the reset on record()
+            # clears it instead of blocking forever.
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+            healed = meter.get_usage(entity)
+            self.assertIsNotNone(healed)
+            self.assertTrue(healed.minute_window_complete)
+            self.assertEqual(healed.tokens_this_minute, 20)
+
+    def test_unplaceable_event_anchors_at_last_request_at(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, "soon", 10, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertFalse(usage.minute_window_complete)
+            stored = json.loads((state_dir / "metering.json").read_text())
+            self.assertAlmostEqual(usage.minute_start,
+                                   stored[entity]["last_request_at"], delta=1.0)
+            self.assertFalse(meter.record(entity, "m", 20, 0))
+            self.assertLess(now - usage.minute_start, 60)
+
+    def test_missing_log_is_a_complete_empty_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            meter = self._legacy_meter(state_dir, entity, None)
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.tokens_this_minute, 0)
+            self.assertTrue(usage.minute_window_complete)
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+
+    def test_minute_window_complete_round_trips_and_is_type_guarded(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10)])
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+            stored = json.loads((state_dir / "metering.json").read_text())
+            self.assertIs(stored[entity]["minute_window_complete"], True)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+            stored = json.loads((state_dir / "metering.json").read_text())
+            stored[entity]["tokens_this_minute"] = 0
+            stored[entity]["minute_start"] = time.time()
+            stored[entity]["minute_window_complete"] = "yes"
+            (state_dir / "metering.json").write_text(json.dumps(stored))
+            self.assertIsNone(TokenMeter(state_dir).get_usage(entity))
+
+
 if __name__ == "__main__":
     unittest.main()
