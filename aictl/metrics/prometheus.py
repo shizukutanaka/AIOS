@@ -97,12 +97,12 @@ def generate_metrics_text(store: StateStore) -> str:
     # peers (LiteLLM/Portkey/Helicone) expose as counters — emitted here so
     # dashboards can *prove* the ROI instead of asserting it. All best-effort:
     # a failure in any block must not break the /metrics endpoint.
-    _emit_value_prop_metrics(lines)
+    _emit_value_prop_metrics(lines, store.dir)
 
     return "\n".join(lines) + "\n"
 
 
-def _emit_value_prop_metrics(lines: list[str]) -> None:
+def _emit_value_prop_metrics(lines: list[str], state_dir: Any = None) -> None:
     """Emit cache-savings, cost-avoided, and metering counters (best-effort)."""
     from aictl.core.constants import PRICE_PER_MILLION_INPUT, PRICE_PER_MILLION_OUTPUT
     # Cache responses avoid both prompt re-send and generation; blend the two.
@@ -130,7 +130,8 @@ def _emit_value_prop_metrics(lines: list[str]) -> None:
     # Metering: tokens and cost attributed across tenants/keys.
     try:
         from aictl.core.metering import TokenMeter
-        buckets = TokenMeter().list_usage()
+        meter = TokenMeter(state_dir)
+        buckets = meter.list_usage()
         total_tokens = sum(b.total_tokens for b in buckets)
         total_prompt = sum(b.prompt_tokens for b in buckets)
         total_completion = sum(b.completion_tokens for b in buckets)
@@ -142,6 +143,17 @@ def _emit_value_prop_metrics(lines: list[str]) -> None:
                  "Estimated USD cost of metered tokens", round(metered_cost, 6))
         _gauge(lines, "aios_metered_entities",
                "Number of metered tenants/keys", len(buckets))
+
+        rejections = meter.rejection_stats()
+        _counter(lines, "aios_metering_record_rejections_total",
+                 "Total metering records rejected before writing",
+                 rejections["total"])
+        by_reason = "aios_metering_record_rejections_by_reason_total"
+        help_text = "Metering records rejected before writing by validation reason"
+        lines.append(f"# HELP {by_reason} {help_text}")
+        lines.append(f"# TYPE {by_reason} counter")
+        for reason, count in sorted(rejections["reasons"].items()):
+            lines.append(f'{by_reason}{{reason="{_escape_label(reason)}"}} {count}')
     except Exception:
         pass  # metering store may be empty; skip silently
 

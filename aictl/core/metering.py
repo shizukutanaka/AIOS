@@ -17,10 +17,52 @@ import math
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TypeGuard
+from typing import TypeGuard, TypedDict
 
 from aictl.core.constants import METERING_EVENT_TOKENS_MAX
 from aictl.core.filelock import file_lock
+
+
+class MeteringRecordTypeError(TypeError):
+    """Type rejection for a metering record, with a stable aggregate reason."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class MeteringRecordValueError(ValueError):
+    """Value rejection for a metering record, with a stable aggregate reason."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class RecordRejectionStats(TypedDict):
+    """Privacy-safe aggregate of write-side record validation rejections."""
+
+    total: int
+    reasons: dict[str, int]
+
+
+# Closed set of aggregate labels emitted for rejected records. Keeping this
+# fixed matters twice over: Prometheus label cardinality stays bounded, and a
+# corrupt/hand-edited advisory file cannot turn a label into a side channel for
+# entity ids, model names, or usage values.
+_RECORD_REJECTION_REASONS = frozenset({
+    "invalid_entity_id_type",
+    "invalid_entity_id_empty",
+    "invalid_entity_type",
+    "invalid_prompt_tokens_type",
+    "invalid_prompt_tokens_non_finite",
+    "invalid_prompt_tokens_non_integral",
+    "invalid_prompt_tokens_out_of_range",
+    "invalid_completion_tokens_type",
+    "invalid_completion_tokens_non_finite",
+    "invalid_completion_tokens_non_integral",
+    "invalid_completion_tokens_out_of_range",
+})
 
 
 def _finite_number(value: object) -> TypeGuard[int | float]:
@@ -50,14 +92,21 @@ def _record_token_count(value: object, field_name: str) -> int:
     bucket or the JSONL event is written.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{field_name} must be a finite integer token count")
+        raise MeteringRecordTypeError(
+            f"invalid_{field_name}_type",
+            f"{field_name} must be a finite integer token count")
     if not _finite_number(value):
-        raise ValueError(f"{field_name} must be finite")
+        raise MeteringRecordValueError(
+            f"invalid_{field_name}_non_finite", f"{field_name} must be finite")
     if value < 0:
         return 0
     canonical = _finite_token_count(value, METERING_EVENT_TOKENS_MAX)
     if canonical is None:
-        raise ValueError(
+        reason = (f"invalid_{field_name}_non_integral"
+                  if isinstance(value, float) and not value.is_integer()
+                  else f"invalid_{field_name}_out_of_range")
+        raise MeteringRecordValueError(
+            reason,
             f"{field_name} must be integral and at most {METERING_EVENT_TOKENS_MAX}")
     return canonical
 
@@ -176,6 +225,54 @@ class TokenMeter:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._buckets_path = self.dir / "metering.json"
         self._log_path = self.dir / "metering_log.jsonl"
+        self._rejections_path = self.dir / "metering_rejections.json"
+
+    @staticmethod
+    def _read_rejection_counts(path: Path) -> dict[str, int]:
+        """Read sanitized rejection counts; corrupt advisory state reads as zero."""
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, OSError, RecursionError):
+            return {}
+        if not isinstance(loaded, dict):
+            return {}
+        reasons = loaded.get("reasons", {})
+        if not isinstance(reasons, dict):
+            return {}
+        counts: dict[str, int] = {}
+        for reason, count in reasons.items():
+            if (reason in _RECORD_REJECTION_REASONS
+                    and isinstance(count, int)
+                    and not isinstance(count, bool) and count >= 0):
+                counts[reason] = count
+        return counts
+
+    def rejection_stats(self) -> RecordRejectionStats:
+        """Aggregate record() rejections by stable reason.
+
+        This intentionally carries only counts and machine-readable reason
+        classes: no token values, entity ids, key ids, model names, timestamps,
+        or request text. It is advisory observability state, never usage
+        evidence, so corrupt or absent state reads as an empty aggregate.
+        """
+        reasons = self._read_rejection_counts(self._rejections_path)
+        return {"total": sum(reasons.values()), "reasons": dict(sorted(reasons.items()))}
+
+    def _note_record_rejection(self, reason: str) -> None:
+        """Increment the persistent rejection aggregate without affecting record()."""
+        try:
+            from aictl.core.atomicio import atomic_write_text
+            with file_lock(self._rejections_path):
+                reasons = self._read_rejection_counts(self._rejections_path)
+                reasons[reason] = reasons.get(reason, 0) + 1
+                total = sum(reasons.values())
+                atomic_write_text(
+                    self._rejections_path,
+                    json.dumps({"total": total,
+                                "reasons": dict(sorted(reasons.items()))},
+                               sort_keys=True))
+        except Exception:
+            pass  # observability must never change write-path success or failure
 
     def record(self, entity_id: str, model: str,
                prompt_tokens: int, completion_tokens: int,
@@ -190,15 +287,22 @@ class TokenMeter:
         non-finite values raise before either the cumulative bucket or the
         append-only log is written.
         """
-        if not isinstance(entity_id, str):
-            raise TypeError("entity_id must be a non-empty string")
-        if not entity_id:
-            raise ValueError("entity_id must be a non-empty string")
-        if not isinstance(entity_type, str):
-            raise TypeError("entity_type must be a string")
-        prompt_tokens = _record_token_count(prompt_tokens, "prompt_tokens")
-        completion_tokens = _record_token_count(completion_tokens,
-                                                "completion_tokens")
+        try:
+            if not isinstance(entity_id, str):
+                raise MeteringRecordTypeError(
+                    "invalid_entity_id_type", "entity_id must be a non-empty string")
+            if not entity_id:
+                raise MeteringRecordValueError(
+                    "invalid_entity_id_empty", "entity_id must be a non-empty string")
+            if not isinstance(entity_type, str):
+                raise MeteringRecordTypeError(
+                    "invalid_entity_type", "entity_type must be a string")
+            prompt_tokens = _record_token_count(prompt_tokens, "prompt_tokens")
+            completion_tokens = _record_token_count(completion_tokens,
+                                                    "completion_tokens")
+        except (MeteringRecordTypeError, MeteringRecordValueError) as exc:
+            self._note_record_rejection(exc.reason)
+            raise
         total = prompt_tokens + completion_tokens
         now = time.time()
         today = time.strftime("%Y-%m-%d")

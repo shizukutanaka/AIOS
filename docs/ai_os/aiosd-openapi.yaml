@@ -77,7 +77,7 @@ paths:
       summary: NVIDIA Dynamo status (KVBM + NIXL)
   /v1/metering:
     get:
-      summary: Token metering — per-entity usage and totals
+      summary: Token metering — per-entity usage, totals, and record rejection counts
   /v1/node/join:
     post:
       summary: Join a node to the cluster
