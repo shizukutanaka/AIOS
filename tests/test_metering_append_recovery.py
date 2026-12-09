@@ -586,6 +586,98 @@ class TestLegacyReconstructionQuarantineVisibility(unittest.TestCase):
                              {"invalid_token_count": 1})
 
 
+class TestQuarantineHasNoCumulativeAggregate(unittest.TestCase):
+    """Quarantine observability is derivation-only, by design.
+
+    Record rejections get a persistent cumulative aggregate
+    (metering_rejections.json) because each rejection happens once, at
+    write time, and the rejected record is written nowhere else — the
+    aggregate is its only trace. Quarantine is the opposite shape: the
+    events stay in the append-only log and their counts are re-derived
+    from it on every load, so a cumulative counter incremented at
+    derivation time would count loads, not events. The population is
+    also closed — record() canonicalizes new writes, so only legacy
+    reconstruction can quarantine. These tests pin the absence of a
+    cumulative quarantine aggregate as a design decision, not a gap.
+    """
+
+    def _legacy_meter(self, state_dir: Path, entity: str,
+                      lines: list[str]) -> TokenMeter:
+        _write_legacy_bucket(state_dir, entity, quota_per_minute=100)
+        _write_raw_log(state_dir, lines)
+        return TokenMeter(state_dir)
+
+    @staticmethod
+    def _state_files(state_dir: Path) -> set[str]:
+        return {p.name for p in state_dir.iterdir()
+                if not p.name.endswith(".lock")}
+
+    def test_quarantine_counts_are_rederived_identically_on_repeated_loads(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 30, 40, 10),
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, now - 20, "5000", 0),
+                _raw_event(entity, "soon", 10, 0)])
+            # Derivation is a pure function of the log: every load —
+            # through any read path, any number of times — reports the
+            # same count and reasons. Nothing accumulates between loads.
+            for _ in range(3):
+                usage = meter.get_usage(entity)
+                self.assertIsNotNone(usage)
+                self.assertEqual(usage.minute_window_quarantined_events, 3)
+                self.assertEqual(usage.minute_window_quarantine_reasons,
+                                 {"invalid_timestamp": 1,
+                                  "invalid_token_count": 2})
+            listed = {b.entity_id: b for b in meter.list_usage()}
+            self.assertEqual(
+                listed[entity].minute_window_quarantined_events, 3)
+
+    def test_quarantine_never_creates_a_persistent_aggregate(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 90, "x", 0)])
+            expected = {"metering.json", "metering_log.jsonl"}
+            # Reconstruction on a read-only load writes nothing.
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.minute_window_quarantined_events, 1)
+            self.assertEqual(self._state_files(state_dir), expected)
+            # A save path persists the rebuilt bucket, not an aggregate.
+            meter.set_quota(entity, per_day=1000)
+            self.assertEqual(self._state_files(state_dir), expected)
+            # Healing the window clears the counts and still leaves no
+            # cumulative trace behind: the episode's evidence is the log
+            # itself, which reconstruction never modifies.
+            self.assertTrue(meter.record(entity, "m", 20, 0))
+            healed = meter.get_usage(entity)
+            self.assertIsNotNone(healed)
+            self.assertEqual(healed.minute_window_quarantined_events, 0)
+            self.assertEqual(self._state_files(state_dir), expected)
+
+    def test_quarantine_does_not_feed_the_rejection_aggregate(self):
+        with tempfile.TemporaryDirectory() as td:
+            state_dir, entity = Path(td), "legacy-key"
+            now = time.time()
+            meter = self._legacy_meter(state_dir, entity, [
+                _raw_event(entity, now - 25, 10.9, 0),
+                _raw_event(entity, "soon", 10, 0)])
+            usage = meter.get_usage(entity)
+            self.assertIsNotNone(usage)
+            self.assertEqual(usage.minute_window_quarantined_events, 2)
+            # The two observability channels stay separate: the rejection
+            # aggregate counts write-path rejections only, and quarantine
+            # — a read-side derivation — never appears in it.
+            self.assertEqual(meter.rejection_stats(),
+                             {"total": 0, "reasons": {}})
+            self.assertFalse(
+                (state_dir / "metering_rejections.json").exists())
+
+
 class TestLegacyReconstructionScanCap(unittest.TestCase):
     """The reconstruction scan is bounded to a tail of the log, like
     window_usage(): a tail that cannot reach the start of the file yields
