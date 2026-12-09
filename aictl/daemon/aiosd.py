@@ -596,6 +596,7 @@ class AIOSHandler(BaseHTTPRequestHandler):
             "entities": [asdict(b) for b in buckets],
             "total_entities": len(buckets),
             "total_tokens": sum(b.total_tokens for b in buckets),
+            "record_rejections": meter.rejection_stats(),
             "cost_reduction": compute_cost_reduction(self.store.dir).to_dict(),
         })
 
