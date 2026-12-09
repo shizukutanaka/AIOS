@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
+from aictl.core.constants import METERING_EVENT_TOKENS_MAX
 from aictl.core.filelock import file_lock
 
 
@@ -37,6 +38,28 @@ def _finite_token_count(value: object, maximum: int) -> int | None:
     if value < 0 or value > maximum:
         return None
     return int(value)
+
+
+def _record_token_count(value: object, field_name: str) -> int:
+    """Canonicalize one caller-supplied token count for a new metering event.
+
+    Negative finite values retain `record()`'s documented defensive clamp to
+    zero. Values the window reader would reject as corruption — bools,
+    non-numeric objects, non-finite numbers, positive fractions, and counts
+    outside signed 64-bit range — are rejected before either the cumulative
+    bucket or the JSONL event is written.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{field_name} must be a finite integer token count")
+    if not _finite_number(value):
+        raise ValueError(f"{field_name} must be finite")
+    if value < 0:
+        return 0
+    canonical = _finite_token_count(value, METERING_EVENT_TOKENS_MAX)
+    if canonical is None:
+        raise ValueError(
+            f"{field_name} must be integral and at most {METERING_EVENT_TOKENS_MAX}")
+    return canonical
 
 
 @dataclass
@@ -158,9 +181,24 @@ class TokenMeter:
                prompt_tokens: int, completion_tokens: int,
                latency_ms: float = 0.0,
                entity_type: str = "apikey") -> bool:
-        """Record token usage. Returns False if quota exceeded."""
-        prompt_tokens = max(0, prompt_tokens)
-        completion_tokens = max(0, completion_tokens)
+        """Record token usage. Returns False if quota exceeded.
+
+        New writes are canonicalized to the shapes the metering readers
+        validate: string entity metadata, a non-empty entity id, and integral
+        finite token counts within signed 64-bit range. Finite negative counts
+        keep the historical defensive clamp to zero; invalid positive/
+        non-finite values raise before either the cumulative bucket or the
+        append-only log is written.
+        """
+        if not isinstance(entity_id, str):
+            raise TypeError("entity_id must be a non-empty string")
+        if not entity_id:
+            raise ValueError("entity_id must be a non-empty string")
+        if not isinstance(entity_type, str):
+            raise TypeError("entity_type must be a string")
+        prompt_tokens = _record_token_count(prompt_tokens, "prompt_tokens")
+        completion_tokens = _record_token_count(completion_tokens,
+                                                "completion_tokens")
         total = prompt_tokens + completion_tokens
         now = time.time()
         today = time.strftime("%Y-%m-%d")
@@ -262,7 +300,6 @@ class TokenMeter:
         appending, so a crash-torn line may represent real usage.
         """
         from aictl.core.constants import (
-            METERING_EVENT_TOKENS_MAX,
             METERING_WINDOW_MAX_EVENTS,
             METERING_WINDOW_TAIL_BYTES,
         )
