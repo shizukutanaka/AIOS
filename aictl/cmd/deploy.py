@@ -10,7 +10,7 @@ from typing import Any
 import argparse
 
 import json
-from aictl.core.argtypes import finite_float
+from aictl.core.argtypes import finite_float, nonneg_int, positive_int
 from aictl.core.constants import VLLM_IMAGE
 from aictl.core.output import ok, print_json, print_kv
 from aictl.runtime.broker import full_detect
@@ -28,8 +28,14 @@ def register(sub: Any) -> None:
     plan = dsub.add_parser("plan", help="Plan a deployment (estimate resources)")
     plan.add_argument("model", help="Model name (e.g. meta-llama/Llama-3.2-8B-Instruct)")
     plan.add_argument("--hardware", default="auto", help="GPU type")
-    plan.add_argument("--ttft", type=int, default=500, help="Target TTFT p95 (ms)")
-    plan.add_argument("--tps", type=int, default=100, help="Target throughput (tokens/sec)")
+    # positive_int for the SLA targets (--ttft/--tps, here and in manifest /
+    # dry-run): estimate_dgdr_resources compares against them without
+    # validating, so a negative target silently flipped the verdict —
+    # meets_sla was trivially true and disagg_recommended fired on
+    # ttft < 200 — and generate_dgdr_yaml wrote the negative target
+    # straight into the manifest's SLA block.
+    plan.add_argument("--ttft", type=positive_int, default=500, help="Target TTFT p95 (ms)")
+    plan.add_argument("--tps", type=positive_int, default=100, help="Target throughput (tokens/sec)")
     plan.add_argument("--max-gpus", type=int, default=8, help="Max GPUs")
     plan.add_argument("--quant", default="auto", help="Quantization")
     plan.set_defaults(func=run_plan)
@@ -37,8 +43,8 @@ def register(sub: Any) -> None:
     manifest = dsub.add_parser("manifest", help="Generate deployment YAML")
     manifest.add_argument("model", help="Model name")
     manifest.add_argument("--hardware", default="auto")
-    manifest.add_argument("--ttft", type=int, default=500)
-    manifest.add_argument("--tps", type=int, default=100)
+    manifest.add_argument("--ttft", type=positive_int, default=500)
+    manifest.add_argument("--tps", type=positive_int, default=100)
     manifest.set_defaults(func=run_manifest)
 
     dynamo = dsub.add_parser("dynamo", help="Check NVIDIA Dynamo availability")
@@ -60,8 +66,13 @@ def register(sub: Any) -> None:
     opt.add_argument("model", help="Model name (e.g. meta-llama/Llama-3.1-8B-Instruct)")
     opt.add_argument("--size", type=finite_float, default=0, help="Model size in billions (auto-detect)")
     opt.add_argument("--gpu", default="auto", help="GPU type (H100, B200, etc.)")
-    opt.add_argument("--gpu-count", type=int, default=1)
-    opt.add_argument("--vram", type=int, default=0, help="VRAM per GPU in MB")
+    # positive_int / nonneg_int: optimize_vllm_flags does not validate the
+    # hardware profile, so --gpu-count 0/-2 (or a negative --vram) silently
+    # collapsed the recommendation to the minimum context length (4096
+    # instead of 131072 on an 80GB H100). 0 stays valid for --vram only:
+    # it is the auto-detect sentinel.
+    opt.add_argument("--gpu-count", type=positive_int, default=1)
+    opt.add_argument("--vram", type=nonneg_int, default=0, help="VRAM per GPU in MB")
     opt.add_argument("--objective", default="balanced",
                      choices=["balanced", "throughput", "interactivity"])
     opt.add_argument("--speculative", action="store_true")
@@ -100,8 +111,8 @@ def register(sub: Any) -> None:
     dryrun = dsub.add_parser("dry-run", help="Preview deployment plan with risk analysis (no changes)")
     dryrun.add_argument("model", help="Model name")
     dryrun.add_argument("--hardware", default="auto", help="GPU type")
-    dryrun.add_argument("--ttft", type=int, default=500, help="Target TTFT p95 (ms)")
-    dryrun.add_argument("--tps", type=int, default=100, help="Target throughput (tokens/sec)")
+    dryrun.add_argument("--ttft", type=positive_int, default=500, help="Target TTFT p95 (ms)")
+    dryrun.add_argument("--tps", type=positive_int, default=100, help="Target throughput (tokens/sec)")
     dryrun.add_argument("--max-gpus", type=int, default=8, help="Max GPUs")
     dryrun.add_argument("--quant", default="auto", help="Quantization")
     dryrun.set_defaults(func=run_dryrun)
