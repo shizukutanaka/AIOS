@@ -122,10 +122,15 @@ def run_budget(args: argparse.Namespace) -> int:
     # budget check silently passes every projection — and NaN makes every
     # comparison false; both also leak into --json output as the invalid
     # JSON literals Infinity/NaN. Reject non-finite values here, where the
-    # value is actually consumed.
-    if not math.isfinite(monthly_max):
+    # value is actually consumed. The sign is this consumer's business too:
+    # a budget is a physical quantity (an amount of money) whose minimum is
+    # 0, and a negative limit makes every projection "exceeded" forever —
+    # the mirror image of the infinite case — while printing the negative
+    # limit verbatim as if it were a real budget. 0 stays valid (a zero
+    # budget legitimately fails every projection).
+    if not math.isfinite(monthly_max) or monthly_max < 0:
         from aictl.core.output import err
-        err(f"--monthly-max must be a finite number, got {monthly_max}.")
+        err(f"--monthly-max must be a finite number >= 0, got {monthly_max}.")
         return 1
     currency = getattr(args, "currency", "JPY")
     window = max(1, getattr(args, "days", 14))
