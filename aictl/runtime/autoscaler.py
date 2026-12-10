@@ -44,6 +44,10 @@ class ScalePolicy:
         Catch it here — at policy construction — so `scale keda/hpa` never emit
         a manifest that `kubectl apply` would refuse. min_replicas may be 0
         (KEDA scale-to-zero); max_replicas must be >= 1; min must be <= max.
+        queue_depth_threshold is written into the same manifests (and drives
+        AutoScaler.evaluate, where a negative threshold means "always scale
+        up"), so it is held to the same >= 0 contract; 0 stays meaningful
+        (scale up whenever the queue is non-empty).
         """
         if self.min_replicas < 0:
             raise ValueError(
@@ -55,6 +59,10 @@ class ScalePolicy:
             raise ValueError(
                 f"min_replicas ({self.min_replicas}) must be <= "
                 f"max_replicas ({self.max_replicas})")
+        if self.queue_depth_threshold < 0:
+            raise ValueError(
+                f"queue_depth_threshold must be >= 0, "
+                f"got {self.queue_depth_threshold}")
 
 
 @dataclass

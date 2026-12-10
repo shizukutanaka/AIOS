@@ -7,6 +7,7 @@ from typing import Any
 import argparse
 
 from pathlib import Path
+from aictl.core.argtypes import nonneg_int
 from aictl.core.output import ok, err, print_json, print_table
 from aictl.core.apikeys import KeyManager
 
@@ -18,8 +19,13 @@ def register(sub: Any) -> None:
 
     gen = ksub.add_parser("create", help="Generate a new API key")
     gen.add_argument("name", help="Key label")
-    gen.add_argument("--rpm", type=int, default=60, help="Requests per minute limit")
-    gen.add_argument("--expires", type=int, default=0, help="Expiry in days (0=never)")
+    # nonneg_int: KeyManager stores both verbatim. A negative --expires
+    # silently folded into the 0 sentinel — a key that never expires —
+    # and a negative --rpm was stored as-is, surfacing later as the
+    # nonsense denial "Rate limit exceeded: -5 req/min". The documented
+    # 0 sentinels (0=never) are unchanged.
+    gen.add_argument("--rpm", type=nonneg_int, default=60, help="Requests per minute limit")
+    gen.add_argument("--expires", type=nonneg_int, default=0, help="Expiry in days (0=never)")
     gen.set_defaults(func=run_create)
 
     ls = ksub.add_parser("list", help="List API keys")

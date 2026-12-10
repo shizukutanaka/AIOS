@@ -20,6 +20,7 @@ from typing import Any
 
 import argparse
 
+from aictl.core.argtypes import positive_int
 from aictl.runtime.benchmark import run_benchmark, BenchResult
 
 
@@ -89,7 +90,10 @@ def register(sub: Any) -> None:
     b = sp.add_parser("bench", help="Estimate speedup for a pair.")
     b.add_argument("target")
     b.add_argument("--draft", required=True)
-    b.add_argument("--gamma", type=int, default=5)
+    # positive_int: gamma is a token count. _Pair.speedup() does not
+    # validate it, so --gamma -3 printed an "Estimated speedup: ~-2.8x"
+    # and a vLLM command carrying --num-speculative-tokens -3.
+    b.add_argument("--gamma", type=positive_int, default=5)
     b.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     b.set_defaults(func=run_bench)
 

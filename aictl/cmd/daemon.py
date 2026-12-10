@@ -6,6 +6,7 @@ from typing import Any
 
 import argparse
 
+from aictl.core.argtypes import positive_int
 from aictl.core.constants import DAEMON_HOST, DAEMON_PORT
 from aictl.core.output import ok, err, print_json
 from aictl.core.state import resolve_state_dir
@@ -33,7 +34,11 @@ def register(sub: Any) -> None:
     restart.set_defaults(func=run_restart)
 
     logs = dsub.add_parser("logs", help="Show recent daemon log entries")
-    logs.add_argument("-n", "--lines", type=int, default=50)
+    # positive_int: the handler slices `splitlines()[-n:]` directly, so 0
+    # meant "the whole log" ([-0:] == [:]) and a negative inverted the
+    # slice ([2:] for -2 — all but the first lines). >= 1 only, the same
+    # contract as tco forecast --days.
+    logs.add_argument("-n", "--lines", type=positive_int, default=50)
     logs.add_argument("--json", action="store_true")
     logs.set_defaults(func=run_logs)
 

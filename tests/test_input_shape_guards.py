@@ -32,6 +32,18 @@ The second half pins the same class at the CLI / gate boundary:
   bare ``NaN`` literal into --json output.
 - ``gate --jobs`` took a bare ``type=int``; a negative count passed the
   parse layer and killed the gate mid-run inside ThreadPoolExecutor.
+- The remaining bare ``type=int`` flags were inventoried (70): most are
+  validated, clamped or sentinel-folded by their consumers, but a dozen
+  reached consumers with no sign/range check at all — ``daemon logs -n``
+  sliced the log with the raw value (0 = the whole log, -2 = all but
+  the first two lines), negative deploy SLA targets flipped
+  meets_sla / disagg_recommended and were written into generated
+  manifests, a negative apikey --expires silently became "never
+  expires", spec --gamma produced a negative "speedup" and an invalid
+  generated vLLM flag, and ScalePolicy validated its replica bounds
+  but not the queue-depth threshold written into the same manifests.
+  Those now die at the parse layer (or, for the threshold, at policy
+  construction, where its sibling fields are already validated).
 """
 
 import io
@@ -249,6 +261,104 @@ class TestCliFloatShapes(unittest.TestCase):
         self.assertEqual(ns.monthly_max, 100000.0)
         ns = self.parser.parse_args(["gate", "--jobs", "0"])
         self.assertEqual(ns.jobs, 0)
+
+
+class TestCliIntShapes(unittest.TestCase):
+    """Bare type=int flags whose consumers never checked sign/range.
+
+    Inventory of the 70 bare ``type=int`` flags (2026-12-10): the ones
+    below reached consumers with no validation, clamp or sentinel fold.
+    The rest are pinned as still-accepted where their consumer owns the
+    contract (sentinels and deliberate folds must keep parsing).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from aictl.__main__ import build_parser
+        cls.parser = build_parser()
+
+    def _rejected(self, argv):
+        with self.assertRaises(SystemExit) as cm:
+            self.parser.parse_args(argv)
+        self.assertEqual(cm.exception.code, 2, argv)
+
+    def test_daemon_logs_lines_rejects_non_positive(self):
+        # run_logs slices splitlines()[-n:] with the raw value: 0 showed
+        # the whole log and -2 showed all but the first two lines.
+        self._rejected(["daemon", "logs", "-n", "0"])
+        self._rejected(["daemon", "logs", "-n", "-2"])
+        ns = self.parser.parse_args(["daemon", "logs", "-n", "1"])
+        self.assertEqual(ns.lines, 1)
+
+    def test_deploy_sla_targets_reject_non_positive(self):
+        # estimate_dgdr_resources compares unvalidated: --tps -1 flipped
+        # meets_sla to true on a 70B plan; --ttft -1 forced
+        # disagg_recommended; the manifest wrote negative SLA targets.
+        for sub in ("plan", "manifest", "dry-run"):
+            self._rejected(["deploy", sub, "m", "--ttft", "0"])
+            self._rejected(["deploy", sub, "m", "--ttft", "-1"])
+            self._rejected(["deploy", sub, "m", "--tps", "0"])
+            self._rejected(["deploy", sub, "m", "--tps", "-1"])
+        ns = self.parser.parse_args(["deploy", "plan", "m"])
+        self.assertEqual((ns.ttft, ns.tps), (500, 100))
+
+    def test_deploy_optimize_hardware_rejects_bad_counts(self):
+        # --gpu-count 0/-2 and --vram -100 silently collapsed the
+        # recommendation to the minimum context length (4096 vs 131072).
+        self._rejected(["deploy", "optimize", "m", "--gpu-count", "0"])
+        self._rejected(["deploy", "optimize", "m", "--gpu-count", "-2"])
+        self._rejected(["deploy", "optimize", "m", "--vram", "-1"])
+        # --vram 0 is the auto-detect sentinel and must keep parsing.
+        ns = self.parser.parse_args(["deploy", "optimize", "m", "--vram", "0"])
+        self.assertEqual(ns.vram, 0)
+        self.assertEqual(ns.gpu_count, 1)
+
+    def test_apikey_create_rejects_negative(self):
+        # --expires -5 silently became a never-expiring key (the 0
+        # sentinel); --rpm -5 was stored verbatim.
+        self._rejected(["apikey", "create", "k", "--rpm", "-1"])
+        self._rejected(["apikey", "create", "k", "--expires", "-1"])
+        # Documented sentinels keep parsing: 0 = never expires.
+        ns = self.parser.parse_args(["apikey", "create", "k", "--expires", "0"])
+        self.assertEqual(ns.expires, 0)
+
+    def test_spec_gamma_rejects_non_positive(self):
+        # --gamma -3 printed "Estimated speedup: ~-2.8x" and generated
+        # --num-speculative-tokens -3.
+        self._rejected(["spec", "bench", "t", "--draft", "d", "--gamma", "0"])
+        self._rejected(["spec", "bench", "t", "--draft", "d", "--gamma", "-3"])
+        ns = self.parser.parse_args(
+            ["spec", "bench", "t", "--draft", "d", "--gamma", "5"])
+        self.assertEqual(ns.gamma, 5)
+
+    def test_scale_threshold_rejected_at_policy_construction(self):
+        # ScalePolicy.__post_init__ validated min/max replicas but not
+        # queue_depth_threshold, which is written into the same KEDA/HPA
+        # manifests (and means "always scale up" in AutoScaler.evaluate).
+        from aictl.runtime.autoscaler import ScalePolicy
+        with self.assertRaises(ValueError):
+            ScalePolicy(queue_depth_threshold=-1)
+        # 0 stays meaningful: scale up whenever the queue is non-empty.
+        self.assertEqual(ScalePolicy(queue_depth_threshold=0)
+                         .queue_depth_threshold, 0)
+
+    def test_sentinel_ints_still_parse(self):
+        # Consumer-owned contracts the inventory found deliberate:
+        # cluster recovery uses -1 as its "no change" sentinel (the
+        # handler applies only values >= 0), diff --n folds any
+        # non-positive into the documented 0 = all, and prompt --version
+        # treats anything unmatched as a plain "not found".
+        ns = self.parser.parse_args(
+            ["cluster", "recovery-policy", "--set-retries", "-1"])
+        self.assertEqual(ns.set_retries, -1)
+        ns = self.parser.parse_args(["diff", "a", "b", "--n", "-1"])
+        self.assertEqual(ns.n, -1)
+        ns = self.parser.parse_args(["prompt", "get", "p", "--version", "-1"])
+        self.assertEqual(ns.version, -1)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":
