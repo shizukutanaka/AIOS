@@ -20,6 +20,7 @@ import argparse
 
 from typing import Any
 
+import math
 import os
 import time
 from pathlib import Path
@@ -167,6 +168,13 @@ def run_summary(args: argparse.Namespace) -> int:
     cfg = _load_config()
     period_days = getattr(args, "period_days", 30)
     ci = getattr(args, "carbon_intensity", None) or _DEFAULT_CARBON_INTENSITY
+    # Defense-in-depth (SDK callers bypass the finite_float parser type): a
+    # NaN intensity makes co2e_kg NaN and an infinite one makes it infinite;
+    # both are emitted verbatim in the --json payload as the invalid JSON
+    # literals NaN/Infinity. Reject non-finite values where consumed.
+    if not math.isfinite(ci):
+        err(f"--carbon-intensity must be a finite number, got {ci}.")
+        return 1
 
     # Hardware cost — guard against depreciation_months=0 (user-settable via setup)
     monthly_depreciation = cfg["gpu_price_jpy"] / max(cfg.get("depreciation_months", 36), 1)
@@ -361,6 +369,14 @@ def run_fairshare(args: argparse.Namespace) -> int:
 
     meter = TokenMeter()
     window = float(getattr(args, "window", 0.0) or 0.0)
+    # Defense-in-depth (SDK callers bypass the finite_float parser type): an
+    # infinite window reaches window_usage() and is echoed into the --json
+    # payload as the invalid JSON literal Infinity; NaN silently degrades
+    # to the cumulative view (`nan > 0` is False) instead of the window the
+    # caller asked for. Reject non-finite values where consumed.
+    if not math.isfinite(window):
+        err(f"--window must be a finite number of seconds, got {window}.")
+        return 1
     buckets = meter.list_usage()
     windowed = None
     if window > 0:

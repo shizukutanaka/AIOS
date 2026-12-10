@@ -166,7 +166,10 @@ def run_logs(args: argparse.Namespace) -> int:
     from pathlib import Path
     from aictl.core.output import warn
 
-    n = getattr(args, "lines", 50)
+    # Defense-in-depth (SDK callers bypass the positive_int parser type): the
+    # slice below is `splitlines()[-n:]`, so 0 would mean "the whole log" and
+    # a negative would invert it (all but the first lines). Floor at 1.
+    n = max(1, getattr(args, "lines", 50))
     log_path = resolve_state_dir() / "daemon.log"
     if not log_path.exists():
         warn(f"No daemon log found at {log_path}")

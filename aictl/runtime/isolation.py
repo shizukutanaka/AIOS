@@ -17,6 +17,7 @@ Based on:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -95,6 +96,15 @@ def generate_isolation_for_model(
     ram_gb: int = 0,
 ) -> IsolationConfig:
     """Generate optimal isolation config for a model size."""
+    # A parameter count is a physical quantity: the CLI parser's
+    # finite_float type owns this on the command line, but programmatic
+    # callers reach this function directly — a NaN/inf count produced
+    # NaN/Infinity memory figures (and invalid JSON literals in the
+    # handler's --json output), and a negative count produced negative
+    # memory limits that run_apply would write into a systemd unit.
+    if not math.isfinite(model_params_b) or model_params_b <= 0:
+        raise ValueError(
+            f"model_params_b must be a positive finite number, got {model_params_b}")
     # Estimate memory: 2 bytes/param (FP16) + 20% KV cache overhead
     # params_b is in billions, 1B params × 2 bytes = 2 GB
     model_ram_gb = model_params_b * 2 * 1.2

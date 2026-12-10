@@ -32,6 +32,7 @@ Covers all production-critical flags from vLLM v0.19:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from aictl.core.constants import DEFAULT_GPU_MEMORY_UTIL, VLLM_DEFAULT_PORT
@@ -86,6 +87,19 @@ def optimize_vllm_flags(
     prefix cache into pinned host memory. Off by default: it pins host RAM, so
     it is never turned on behind the caller's back.
     """
+    # Physical quantities, validated here because programmatic callers (the
+    # deploy handler with a hand-built Namespace, the MCP tool) bypass the
+    # CLI parser's positive_int/finite_float types: a NaN/inf model size
+    # crashed the int() conversion below, and a negative size or GPU count
+    # silently produced flags for a workload that was never really sized.
+    if not math.isfinite(model_size_b) or model_size_b <= 0:
+        raise ValueError(
+            f"model_size_b must be a positive finite number, got {model_size_b}")
+    if hardware.gpu_count < 1:
+        raise ValueError(f"gpu_count must be >= 1, got {hardware.gpu_count}")
+    if hardware.vram_per_gpu_mb < 0:
+        raise ValueError(
+            f"vram_per_gpu_mb must be >= 0, got {hardware.vram_per_gpu_mb}")
     flags: list[str] = []
     notes: list[str] = []
 

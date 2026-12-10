@@ -73,6 +73,25 @@ class DGDRSpec:
     disagg: bool = False           # Enable prefill/decode disaggregation
     max_cost_per_hour: float = 0.0  # Cost constraint (0 = unlimited)
 
+    def __post_init__(self) -> None:
+        # SLA targets are physical quantities: a value < 1 is meaningless and
+        # inverts the consumers' judgments — estimate_dgdr_resources computes
+        # `meets_sla = est_tps >= sla_throughput_tps` (a negative target is
+        # always "met") and `disagg_recommended = ... or sla_ttft_ms < 200`
+        # (a negative TTFT always recommends disaggregation), while
+        # generate_dgdr_yaml writes the values into the manifest verbatim.
+        # The CLI parser's positive_int type cannot see programmatic
+        # construction, so the spec itself owns the invariant (the same
+        # pattern as DisaggConfig.__post_init__). max_gpus is deliberately
+        # not repeated here: estimate_dgdr_resources already owns it.
+        if self.sla_ttft_ms < 1:
+            raise ValueError(f"sla_ttft_ms must be >= 1, got {self.sla_ttft_ms}")
+        if self.sla_tpot_ms < 1:
+            raise ValueError(f"sla_tpot_ms must be >= 1, got {self.sla_tpot_ms}")
+        if self.sla_throughput_tps < 1:
+            raise ValueError(
+                f"sla_throughput_tps must be >= 1, got {self.sla_throughput_tps}")
+
 
 def detect_dynamo() -> dict[str, Any]:
     """Detect if NVIDIA Dynamo components are available."""

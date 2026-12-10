@@ -13,6 +13,7 @@ from typing import Any
 
 import argparse
 
+import math
 import os
 import sys
 import time
@@ -43,11 +44,16 @@ def register(sub: Any) -> None:
 def run(args: argparse.Namespace) -> int:
     """Execute the command and return an exit code."""
     if args.watch:
+        # A non-finite interval (reachable when a Namespace is built
+        # programmatically, bypassing the finite_float parser type) survives
+        # the floor below — max(0.5, inf) is inf — and time.sleep(inf) raises
+        # OverflowError, killing the watch loop. Fall back to the default.
+        interval = args.interval if math.isfinite(args.interval) else 5.0
         # Clamp the refresh interval: a negative value makes `time.sleep` raise
         # ValueError ("sleep length must be non-negative") and 0 busy-loops at
         # 100% CPU. Floor at 0.5s (preserves sub-second refresh while staying
         # crash-/spin-safe), mirroring top/health/status's guard.
-        interval = max(0.5, args.interval)
+        interval = max(0.5, interval)
         try:
             while True:
                 _clear()
