@@ -83,7 +83,9 @@ class DGDRSpec:
         # The CLI parser's positive_int type cannot see programmatic
         # construction, so the spec itself owns the invariant (the same
         # pattern as DisaggConfig.__post_init__). max_gpus is deliberately
-        # not repeated here: estimate_dgdr_resources already owns it.
+        # not repeated here either: existing tests pin that a spec with
+        # max_gpus <= 0 can be constructed and that the consumers raise,
+        # so both consumers share _validate_max_gpus instead.
         if self.sla_ttft_ms < 1:
             raise ValueError(f"sla_ttft_ms must be >= 1, got {self.sla_ttft_ms}")
         if self.sla_tpot_ms < 1:
@@ -173,11 +175,33 @@ def generate_kvbm_config(fabric_report: Any = None) -> KVBMConfig:
     return config
 
 
+def _validate_max_gpus(max_gpus: int) -> None:
+    """Own the max_gpus invariant for every DGDRSpec consumer.
+
+    max_gpus is a count of physical devices, so only a positive integer
+    is meaningful. The check cannot live in DGDRSpec.__post_init__:
+    existing tests pin that a spec with max_gpus <= 0 can be constructed
+    and that the consumer is the one that raises. It used to live only
+    inside estimate_dgdr_resources as a bare ``<= 0`` comparison, which
+    left generate_dgdr_yaml writing 0 / negative counts into the
+    manifest verbatim — and NaN / infinity, which no ``<= 0`` comparison
+    can see, became bare ``NaN`` / ``Infinity`` literals in the JSON
+    manifest, while fractional, string, and None values were written
+    as-is. Both consumers call this instead, so the contract (positive
+    integer, bool excluded — the same int contract as config.py) lives
+    in exactly one place.
+    """
+    if isinstance(max_gpus, bool) or not isinstance(max_gpus, int) or max_gpus < 1:
+        raise ValueError(
+            f"max_gpus must be a positive integer, got {max_gpus!r}")
+
+
 def generate_dgdr_yaml(spec: DGDRSpec) -> dict[str, Any]:
     """Generate a DGDR-style zero-config deployment manifest.
 
     This is the Dynamo way: specify WHAT you want, not HOW to deploy.
     """
+    _validate_max_gpus(spec.max_gpus)
     manifest = {
         "apiVersion": "dynamo.nvidia.com/v1",
         "kind": "InferenceDeployment",
@@ -236,8 +260,7 @@ def estimate_dgdr_resources(spec: DGDRSpec) -> dict[str, Any]:
     # GPU count
     vram_per_gpu = {"H100": 80, "H200": 141, "A100": 80, "RTX4090": 24, "auto": 80}
     gpu_vram = vram_per_gpu.get(spec.hardware, 80)
-    if spec.max_gpus <= 0:
-        raise ValueError(f"max_gpus must be > 0, got {spec.max_gpus}")
+    _validate_max_gpus(spec.max_gpus)
     # total_vram_gb is a float, so the integer-ceil idiom (a+b-1)//b is invalid
     # (// floors and under-counts fractional remainders) — use math.ceil.
     gpus_needed = max(1, math.ceil(total_vram_gb / gpu_vram))
