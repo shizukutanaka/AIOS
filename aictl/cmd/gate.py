@@ -14,6 +14,8 @@ import time
 import unittest
 from pathlib import Path
 
+from aictl.core.argtypes import nonneg_int
+
 
 def register(sub: Any) -> None:
     """Register CLI subcommand and arguments."""
@@ -24,7 +26,7 @@ def register(sub: Any) -> None:
                    help="Run the suite file-per-process (much faster). Serial "
                         "remains the source of truth — use this to iterate, "
                         "then confirm with a normal run.")
-    p.add_argument("--jobs", type=int, default=0,
+    p.add_argument("--jobs", type=nonneg_int, default=0,
                    help="Worker count for --parallel (default: cores - 1).")
     p.set_defaults(func=run)
 

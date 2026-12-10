@@ -17,6 +17,8 @@ import os
 import sys
 import time
 
+from aictl.core.argtypes import finite_float
+
 
 def register(sub: Any) -> None:
     """Register CLI subcommand."""
@@ -31,7 +33,7 @@ def register(sub: Any) -> None:
     )
     p.add_argument(
         "--interval",
-        type=float,
+        type=finite_float,
         default=5.0,
         help="Refresh interval in seconds (default: 5).",
     )

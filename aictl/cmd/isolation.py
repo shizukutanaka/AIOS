@@ -6,6 +6,7 @@ from typing import Any
 
 import argparse
 
+from aictl.core.argtypes import finite_float
 from aictl.core.output import ok, err, print_json, print_kv, print_table
 from aictl.runtime.isolation import (
     detect_cpu_isolation_support,
@@ -25,14 +26,14 @@ def register(sub: Any) -> None:
 
     cfg = isub.add_parser("config", help="Generate isolation config for a model")
     cfg.add_argument("model", help="Model name (e.g. llama3:8b)")
-    cfg.add_argument("--params", type=float, default=7.0, help="Parameter count in billions")
+    cfg.add_argument("--params", type=finite_float, default=7.0, help="Parameter count in billions")
     cfg.add_argument("--vram", type=int, default=0, help="Available VRAM in GB (0=CPU mode)")
     cfg.add_argument("--ram", type=int, default=0, help="Available RAM in GB")
     cfg.set_defaults(func=run_config)
 
     apply = isub.add_parser("apply", help="Generate systemd slice unit for a model")
     apply.add_argument("model", help="Model name")
-    apply.add_argument("--params", type=float, default=7.0, help="Parameter count in billions")
+    apply.add_argument("--params", type=finite_float, default=7.0, help="Parameter count in billions")
     apply.add_argument("--vram", type=int, default=0, help="Available VRAM in GB")
     apply.add_argument("--output", default="", help="Write slice file to path (default: stdout)")
     apply.set_defaults(func=run_apply)

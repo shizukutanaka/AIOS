@@ -10,6 +10,7 @@ from typing import Any
 import argparse
 
 import json
+from aictl.core.argtypes import finite_float
 from aictl.core.constants import VLLM_IMAGE
 from aictl.core.output import ok, print_json, print_kv
 from aictl.runtime.broker import full_detect
@@ -57,7 +58,7 @@ def register(sub: Any) -> None:
 
     opt = dsub.add_parser("optimize", help="Generate optimal vLLM flags")
     opt.add_argument("model", help="Model name (e.g. meta-llama/Llama-3.1-8B-Instruct)")
-    opt.add_argument("--size", type=float, default=0, help="Model size in billions (auto-detect)")
+    opt.add_argument("--size", type=finite_float, default=0, help="Model size in billions (auto-detect)")
     opt.add_argument("--gpu", default="auto", help="GPU type (H100, B200, etc.)")
     opt.add_argument("--gpu-count", type=int, default=1)
     opt.add_argument("--vram", type=int, default=0, help="VRAM per GPU in MB")

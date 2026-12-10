@@ -7,7 +7,7 @@ from typing import Any
 import argparse
 
 from aictl.core.output import ok, err, print_json, print_table
-from aictl.core.argtypes import engine_filter_choices
+from aictl.core.argtypes import engine_filter_choices, finite_float
 from aictl.runtime.adapters import discover_engines, EngineHealth
 
 
@@ -38,7 +38,7 @@ def register(sub: Any) -> None:
                          help="Engine endpoint. Omit to check all discovered engines.")
     conform.add_argument("--model", default="",
                          help="Model name for chat/embedding probes (default: first advertised)")
-    conform.add_argument("--timeout", type=float, default=0,
+    conform.add_argument("--timeout", type=finite_float, default=0,
                          help="Per-probe timeout in seconds (default: 5). Lower it "
                               "for a quick local check, raise it for a slow remote one.")
     conform.add_argument("--strict", action="store_true",

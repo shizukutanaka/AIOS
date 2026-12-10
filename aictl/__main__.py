@@ -279,11 +279,20 @@ def main() -> int:
             i += 1
             continue
         if tok == "--state-dir":
-            if i + 1 < len(raw):
+            nxt = raw[i + 1] if i + 1 < len(raw) else None
+            if nxt is not None and not (nxt.startswith("-") and nxt != "-"):
                 state_dir_override = raw[i + 1]
                 i += 2
             else:
-                i += 1  # dangling flag; let argparse report it
+                # No value follows, or the next token is another flag.
+                # Leave the token in place so argparse reports "expected
+                # one argument": dropping it here would silently run the
+                # command against a state directory the user never chose,
+                # and consuming a flag as the value would make e.g.
+                # `--state-dir --json` create a state directory literally
+                # named "--json" in the current directory.
+                argv_for_parse.append(tok)
+                i += 1
             continue
         if tok.startswith("--state-dir="):
             state_dir_override = tok.split("=", 1)[1]

@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import unittest
 
-from aictl.core.argtypes import positive_int, nonneg_int
+from aictl.core.argtypes import finite_float, positive_int, nonneg_int
 
 
 class TestPositiveInt(unittest.TestCase):
@@ -44,6 +44,29 @@ class TestNonnegInt(unittest.TestCase):
     def test_rejects_non_integer(self):
         with self.assertRaises(argparse.ArgumentTypeError):
             nonneg_int("1.5")
+
+
+class TestFiniteFloat(unittest.TestCase):
+    def test_accepts_ordinary_numbers(self):
+        self.assertEqual(finite_float("1.5"), 1.5)
+        self.assertEqual(finite_float("0"), 0.0)
+        self.assertEqual(finite_float("-2.25"), -2.25)
+        self.assertEqual(finite_float("1e3"), 1000.0)
+
+    def test_rejects_nan_and_inf_spellings(self):
+        # float() accepts all of these; none of them is a usable quantity.
+        for bad in ("nan", "NaN", "inf", "-inf", "Infinity"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=bad):
+                finite_float(bad)
+
+    def test_rejects_overflowing_literal(self):
+        # A finite-looking literal that overflows to inf is still inf.
+        with self.assertRaises(argparse.ArgumentTypeError):
+            finite_float("1e999")
+
+    def test_rejects_non_number(self):
+        with self.assertRaises(argparse.ArgumentTypeError):
+            finite_float("abc")
 
 
 class TestWiredIntoParser(unittest.TestCase):
