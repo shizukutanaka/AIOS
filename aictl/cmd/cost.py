@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import argparse
+import math
 
 from aictl.core.argtypes import finite_float
 from aictl.core.output import ok, print_json, print_kv, print_table
@@ -116,6 +117,16 @@ def run_budget(args: argparse.Namespace) -> int:
     from aictl.core.output import warn
 
     monthly_max = args.monthly_max
+    # Defense-in-depth (SDK callers bypass the finite_float parser type): an
+    # infinite threshold makes `projected <= monthly_max` always true — the
+    # budget check silently passes every projection — and NaN makes every
+    # comparison false; both also leak into --json output as the invalid
+    # JSON literals Infinity/NaN. Reject non-finite values here, where the
+    # value is actually consumed.
+    if not math.isfinite(monthly_max):
+        from aictl.core.output import err
+        err(f"--monthly-max must be a finite number, got {monthly_max}.")
+        return 1
     currency = getattr(args, "currency", "JPY")
     window = max(1, getattr(args, "days", 14))
 

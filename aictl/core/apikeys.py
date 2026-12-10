@@ -71,6 +71,15 @@ class KeyManager:
                      rate_limit_tpm: int = 100000,
                      expires_days: int = 0) -> tuple[str, APIKey]:
         """Generate a new API key. Returns (raw_key, key_record)."""
+        # The CLI parser's nonneg_int type owns this on the command line,
+        # but programmatic callers reach generate_key directly: a negative
+        # expires_days silently folds into the 0 sentinel (a key that never
+        # expires) and a negative rate_limit_rpm is stored verbatim, later
+        # surfacing as the nonsense denial "Rate limit exceeded: -5 req/min".
+        if rate_limit_rpm < 0:
+            raise ValueError(f"rate_limit_rpm must be >= 0, got {rate_limit_rpm}")
+        if expires_days < 0:
+            raise ValueError(f"expires_days must be >= 0, got {expires_days}")
         raw_key = f"aios-{secrets.token_urlsafe(32)}"
         key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
         key_id = key_id_for(raw_key)

@@ -210,6 +210,18 @@ def run(args: argparse.Namespace) -> int:
             "(compare = one model across GPUs; pack = many models on one GPU).")
         return 1
 
+    # Defense-in-depth (SDK callers bypass the positive_int parser type):
+    # _compute_rows divides by `concurrent` (0 crashed with
+    # ZeroDivisionError) and a negative/zero context or concurrent makes the
+    # KV term negative, so every quant reported "loads" — a fits verdict for
+    # a workload that was never really sized. Same guard as `fit`.
+    if args.context < 1:
+        err(f"--context must be >= 1 (got {args.context}).")
+        return 1
+    if args.concurrent < 1:
+        err(f"--concurrent must be >= 1 (got {args.concurrent}).")
+        return 1
+
     target = _find_model(args.model, MODELS)
     if target is None:
         err(f"Unknown model: {args.model}")

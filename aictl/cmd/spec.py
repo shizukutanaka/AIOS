@@ -336,6 +336,14 @@ def run_bench(args: argparse.Namespace) -> int:
     target_name = args.target
     draft_name = args.draft
     gamma = args.gamma
+    # Defense-in-depth (SDK callers bypass the positive_int parser type):
+    # _Pair.speedup() does not validate gamma, so a negative value printed
+    # an "Estimated speedup: ~-2.8x" and produced a vLLM command carrying
+    # --num-speculative-tokens -3. Reject < 1 here, where it is consumed.
+    if gamma < 1:
+        from aictl.core.output import err
+        err(f"--gamma must be >= 1 (got {gamma}).")
+        return 1
     use_json = getattr(args, "json", False)
 
     def _pb(name: Any) -> float:
