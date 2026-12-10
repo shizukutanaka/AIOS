@@ -18,6 +18,7 @@ that construct a Namespace directly and never pass through the parser.
 from __future__ import annotations
 
 import argparse
+import math
 
 
 def positive_int(value: str) -> int:
@@ -47,6 +48,31 @@ def nonneg_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"expected an integer, got {value!r}")
     if n < 0:
         raise argparse.ArgumentTypeError(f"must be >= 0, got {n}")
+    return n
+
+
+def finite_float(value: str) -> float:
+    """argparse type: a finite float.
+
+    For physical quantities and thresholds (--hours, --monthly-max,
+    --size, ...). ``float`` itself accepts the spellings 'nan' and 'inf',
+    and overflowing literals such as '1e999' become inf — and those are
+    not numbers downstream: every comparison against NaN is False, and
+    everything is <= inf, so a budget or threshold check against one
+    silently answers whichever way the comparison happened to be
+    written, forever (``cost budget --monthly-max inf`` passed every
+    projection). Sign and range stay each consumer's own business (the
+    core validators already own those); finiteness is the parse layer's,
+    the same contract the config layer enforces with "must be a finite
+    number" for the values it stores.
+    """
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}")
+    if not math.isfinite(n):
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number, got {value!r}")
     return n
 
 

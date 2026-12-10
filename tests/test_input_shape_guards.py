@@ -17,10 +17,26 @@ used to escape the guards written for malformed JSON:
 
 These tests pin the fixed behavior: the boundary answers with an error
 scoped to that one request/probe, and everything else keeps working.
+
+The second half pins the same class at the CLI / gate boundary:
+
+- ``aictl``'s hand-rolled argv pre-scan used to swallow a dangling
+  ``--state-dir`` (running against a state directory the user never
+  chose, exit 0) and to consume a following flag as its value
+  (``--state-dir --json`` created a state directory literally named
+  ``--json`` in the current directory and wrote state into it).
+- argparse ``type=float`` accepted 'nan' / 'inf' / '1e999', and the
+  consumers without their own validators let them through:
+  ``cost budget --monthly-max inf`` reported every projection as
+  under budget (the guard silently open), and 'nan' was emitted as a
+  bare ``NaN`` literal into --json output.
+- ``gate --jobs`` took a bare ``type=int``; a negative count passed the
+  parse layer and killed the gate mid-run inside ThreadPoolExecutor.
 """
 
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -157,6 +173,82 @@ class TestAdapterResponseShape(unittest.TestCase):
         with mock.patch.object(adapters, "_http_get", _fake_get):
             results = adapters.discover_engines(endpoints)
         self.assertEqual(len(results), len(endpoints))
+
+
+class TestCliStateDirScan(unittest.TestCase):
+    """The argv pre-scan in aictl.__main__ must not invent a state dir."""
+
+    def _run_main(self, argv, cwd):
+        import aictl.__main__ as main_mod
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            old = os.getcwd()
+            os.chdir(cwd)
+            try:
+                return main_mod.main()
+            finally:
+                os.chdir(old)
+
+    def test_dangling_state_dir_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as cm:
+                self._run_main(["aictl", "status", "--state-dir"], tmp)
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_leading_dangling_state_dir_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as cm:
+                self._run_main(["aictl", "--state-dir"], tmp)
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_flag_is_not_consumed_as_state_dir_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as cm:
+                self._run_main(["aictl", "status", "--state-dir", "--json"],
+                               tmp)
+            self.assertEqual(cm.exception.code, 2)
+            # The pre-fix scan created a directory literally named --json
+            # and wrote perf.jsonl into it.
+            self.assertFalse((Path(tmp) / "--json").exists())
+
+    def test_explicit_state_dir_still_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = self._run_main(
+                ["aictl", "status", "--state-dir", str(Path(tmp) / "state")],
+                tmp)
+            self.assertEqual(rc, 0)
+
+
+class TestCliFloatShapes(unittest.TestCase):
+    """Non-finite floats and negative gate workers die at parse time."""
+
+    @classmethod
+    def setUpClass(cls):
+        from aictl.__main__ import build_parser
+        cls.parser = build_parser()
+
+    def _rejected(self, argv):
+        with self.assertRaises(SystemExit) as cm:
+            self.parser.parse_args(argv)
+        self.assertEqual(cm.exception.code, 2, argv)
+
+    def test_budget_cap_rejects_non_finite(self):
+        for bad in ("inf", "-inf", "nan", "1e999"):
+            self._rejected(["cost", "budget", "--monthly-max", bad])
+
+    def test_hours_rejects_non_finite(self):
+        self._rejected(["cost", "estimate", "--hours", "nan"])
+        self._rejected(["cost", "compare", "--hours", "inf"])
+
+    def test_gate_jobs_rejects_negative(self):
+        self._rejected(["gate", "--jobs", "-1"])
+
+    def test_finite_values_still_parse(self):
+        ns = self.parser.parse_args(
+            ["cost", "budget", "--monthly-max", "100000"])
+        self.assertEqual(ns.monthly_max, 100000.0)
+        ns = self.parser.parse_args(["gate", "--jobs", "0"])
+        self.assertEqual(ns.jobs, 0)
 
 
 if __name__ == "__main__":

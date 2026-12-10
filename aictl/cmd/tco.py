@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 from aictl.core.output import ok, warn, err, print_kv, print_json
-from aictl.core.argtypes import positive_int
+from aictl.core.argtypes import finite_float, positive_int
 from aictl.core.state import resolve_state_dir
 
 
@@ -80,7 +80,7 @@ def register(sub: Any) -> None:
     )
     p.add_argument("--period-days", type=int, default=30, dest="period_days",
                    help="Period to analyse in days (default: 30).")
-    p.add_argument("--carbon-intensity", type=float, default=None,
+    p.add_argument("--carbon-intensity", type=finite_float, default=None,
                    dest="carbon_intensity",
                    help=("Grid carbon intensity in gCO₂e/kWh. "
                          f"Default: {_DEFAULT_CARBON_INTENSITY} (world avg). "
@@ -115,7 +115,7 @@ def register(sub: Any) -> None:
     )
     fairshare.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     fairshare.add_argument(
-        "--window", type=float, default=0.0, metavar="SECONDS",
+        "--window", type=finite_float, default=0.0, metavar="SECONDS",
         help="Measure over a rolling window instead of all-time "
              "(e.g. --window 3600). 0 = cumulative.")
     fairshare.set_defaults(func=run_fairshare)

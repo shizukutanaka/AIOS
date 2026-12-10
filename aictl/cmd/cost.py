@@ -6,6 +6,7 @@ from typing import Any
 
 import argparse
 
+from aictl.core.argtypes import finite_float
 from aictl.core.output import ok, print_json, print_kv, print_table
 from aictl.core.cost import estimate_cost, compare_gpus
 from aictl.runtime.broker import full_detect
@@ -18,16 +19,16 @@ def register(sub: Any) -> None:
 
     est = csub.add_parser("estimate", help="Estimate costs for your GPU")
     est.add_argument("--gpu", default="", help="GPU type (auto-detect if empty)")
-    est.add_argument("--hours", type=float, default=24, help="Hours/day usage")
+    est.add_argument("--hours", type=finite_float, default=24, help="Hours/day usage")
     est.add_argument("--gpus", type=int, default=1, help="Number of GPUs")
     est.set_defaults(func=run_estimate)
 
     cmp = csub.add_parser("compare", help="Compare all GPU types")
-    cmp.add_argument("--hours", type=float, default=24, help="Hours/day usage")
+    cmp.add_argument("--hours", type=finite_float, default=24, help="Hours/day usage")
     cmp.set_defaults(func=run_compare)
 
     bgt = csub.add_parser("budget", help="Check projected cost against a monthly budget")
-    bgt.add_argument("--monthly-max", type=float, required=True, dest="monthly_max",
+    bgt.add_argument("--monthly-max", type=finite_float, required=True, dest="monthly_max",
                      help="Monthly budget cap in JPY (or --currency USD)")
     bgt.add_argument("--currency", default="JPY", choices=["JPY", "USD"],
                      help="Currency for the threshold (default: JPY)")
@@ -41,11 +42,11 @@ def register(sub: Any) -> None:
     forecast.add_argument("--gpus", type=int, default=1, help="Number of GPUs")
     forecast.add_argument("--horizon", type=int, default=90,
                           help="Forecast horizon in days (default: 90)")
-    forecast.add_argument("--hours", type=float, default=24, help="Hours/day usage")
+    forecast.add_argument("--hours", type=finite_float, default=24, help="Hours/day usage")
     forecast.set_defaults(func=run_forecast)
 
     providers = csub.add_parser("providers", help="Show cheapest cloud providers per GPU")
-    providers.add_argument("--hours", type=float, default=24, help="Hours/day usage")
+    providers.add_argument("--hours", type=finite_float, default=24, help="Hours/day usage")
     providers.set_defaults(func=run_providers)
 
     p.set_defaults(func=lambda a: (p.print_help(), 0)[1])
