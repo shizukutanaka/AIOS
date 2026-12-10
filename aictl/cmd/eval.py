@@ -34,6 +34,7 @@ import argparse
 from typing import Any
 
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -149,6 +150,11 @@ def _check_assertion(assertion: dict[str, Any], output: str, latency_ms: int, co
     if kind == "cost_usd":
         if value is None:
             return False, "cost_usd assertion missing 'value'"
+        # float() accepts nan/inf without raising: an infinite threshold
+        # would pass every cost (the guard silently opens) and a NaN one
+        # fail every cost. Neither is a budget; reject both as malformed.
+        if not math.isfinite(float(value)):
+            return False, f"cost_usd assertion value must be finite, got {value!r}"
         passed = cost_usd <= float(value)
         return passed, f"cost ${cost_usd:.6f} {'≤' if passed else '>'} ${value}"
 
@@ -224,7 +230,15 @@ def _run_case(case: dict[str, Any], model: str) -> dict[str, Any]:
     # Evaluate assertions
     results = []
     for assertion in assertions:
-        passed, reason = _check_assertion(assertion, output, latency_ms, cost_usd, prompt)
+        try:
+            passed, reason = _check_assertion(assertion, output, latency_ms, cost_usd, prompt)
+        except (TypeError, ValueError, OverflowError) as e:
+            # A malformed assertion value (e.g. max_length: "abc", or a
+            # latency threshold of inf, whose int() raises OverflowError)
+            # is a failed assertion for this case — not a reason to abort
+            # the whole run and lose every other case's results.
+            passed, reason = False, (
+                f"malformed assertion {assertion.get('type')!r}: {e}")
         results.append({
             "type": assertion.get("type"),
             "passed": passed,

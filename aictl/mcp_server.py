@@ -35,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -359,7 +360,10 @@ def _int_arg(args: dict[str, Any], key: str, default: Any) -> Any:
         raise ValueError(f"{key} must be an integer, got boolean {val!r}")
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: int(float("inf")) — a JSON number like 1e999 parses
+        # to inf, and the raw "cannot convert float infinity to integer"
+        # message neither names the key nor reads as a client error.
         raise ValueError(f"{key} must be an integer, got {val!r}")
 
 
@@ -374,9 +378,17 @@ def _float_arg(args: dict[str, Any], key: str, default: Any) -> Any:
     if isinstance(val, bool):
         raise ValueError(f"{key} must be a number, got boolean {val!r}")
     try:
-        return float(val)
+        num = float(val)
     except (TypeError, ValueError):
         raise ValueError(f"{key} must be a number, got {val!r}")
+    if not math.isfinite(num):
+        # Same contract as the CLI parse layer's finite_float type: float()
+        # itself accepts "nan"/"inf" and overflowing literals like 1e999,
+        # and a non-finite value silently poisons every downstream
+        # comparison. Sign/range stay the consumer's business; finiteness
+        # is the boundary's.
+        raise ValueError(f"{key} must be a finite number, got {val!r}")
+    return num
 
 
 def handle_tool(
@@ -784,7 +796,7 @@ def _tool_guard_scan(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_rag_ask(args: dict[str, Any]) -> dict[str, Any]:
     """Answer using indexed documents."""
     question = args.get("question", "")
-    k = args.get("k", 5)
+    k = _int_arg(args, "k", 5)
     if not question:
         return {"content": [{"type": "text", "text": "question required"}], "isError": True}
     from aictl.core.rag import RagStore, answer
@@ -829,21 +841,36 @@ def _tool_troubleshoot(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_tco(args: dict[str, Any]) -> dict[str, Any]:
     """True cost of ownership + carbon/energy advisory."""
     import io as _io
-    from contextlib import redirect_stdout
+    from contextlib import redirect_stderr, redirect_stdout
     from aictl.cmd.tco import run_summary, CARBON_INTENSITY_BY_REGION
     # Resolve carbon intensity: explicit value takes precedence over region shortcode.
     # Use 'in' check so that an explicit 0 is honoured rather than treated as falsy.
-    ci = args["carbon_intensity"] if "carbon_intensity" in args else CARBON_INTENSITY_BY_REGION.get(
-        args.get("region", "global"), 500)
+    # An explicit value goes through _float_arg like every other numeric MCP
+    # argument: passed raw, a numeric string ("460") died inside the consumer
+    # with an opaque TypeError and a non-finite value was only caught there.
+    if "carbon_intensity" in args and args["carbon_intensity"] is not None:
+        ci = _float_arg(args, "carbon_intensity", None)
+    else:
+        ci = CARBON_INTENSITY_BY_REGION.get(args.get("region", "global"), 500)
     class _A:
         json = False
         period_days = _int_arg(args, "period_days", 30)
         carbon_intensity = ci
         command = "tco"
     buf = _io.StringIO()
-    with redirect_stdout(buf):
-        run_summary(_A())
-    return {"content": [{"type": "text", "text": buf.getvalue().strip()}]}
+    errbuf = _io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(errbuf):
+        rc = run_summary(_A())
+    text = buf.getvalue().strip()
+    if rc != 0:
+        # run_summary rejected the input (e.g. period_days < 1) and reported
+        # it via err() on stderr. Dropping the exit code here used to return
+        # that rejection as an empty *successful* result; surface it as a
+        # tool error with the consumer's own message, like _tool_spec_recommend.
+        return {"content": [{"type": "text",
+                             "text": text or errbuf.getvalue().strip()}],
+                "isError": True}
+    return {"content": [{"type": "text", "text": text}]}
 
 
 def _tool_guided(args: dict[str, Any]) -> dict[str, Any]:
@@ -965,7 +992,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
                 context=params.get("context"),
                 ttl_seconds=int(params.get("ttlSeconds", DEFAULT_MCP_SESSION_TTL)),
             )
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             return _error(req_id, -32602, f"Invalid params: {exc}")
         return _response(req_id, {
             **sess.to_summary(),
