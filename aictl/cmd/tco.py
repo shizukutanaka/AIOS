@@ -41,6 +41,15 @@ _DEFAULTS = {
     "purchase_date": "",
 }
 
+# Stored quantities that are physical amounts (a price, a rate, a power
+# draw): a negative value is meaningless, and _load_config coerces one back
+# to the default — a negative wattage otherwise produced negative kWh,
+# electricity cost and CO₂e in every consumer, and a negative price a
+# negative total TCO. depreciation_months is deliberately not in this set:
+# its consumers already floor it at 1 (max(months, 1)).
+_NONNEGATIVE_CONFIG_KEYS = frozenset(
+    {"gpu_price_jpy", "kwh_rate_jpy", "gpu_watts"})
+
 # Grid carbon intensity by region (gCO₂e/kWh, IEA 2024 data).
 CARBON_INTENSITY_BY_REGION: dict[str, int] = {
     "global": 500,   # IEA world average
@@ -167,13 +176,22 @@ def run_summary(args: argparse.Namespace) -> int:
 
     cfg = _load_config()
     period_days = getattr(args, "period_days", 30)
-    ci = getattr(args, "carbon_intensity", None) or _DEFAULT_CARBON_INTENSITY
+    ci = getattr(args, "carbon_intensity", None)
+    if ci is None:
+        ci = _DEFAULT_CARBON_INTENSITY
     # Defense-in-depth (SDK callers bypass the finite_float parser type): a
     # NaN intensity makes co2e_kg NaN and an infinite one makes it infinite;
     # both are emitted verbatim in the --json payload as the invalid JSON
     # literals NaN/Infinity. Reject non-finite values where consumed.
-    if not math.isfinite(ci):
-        err(f"--carbon-intensity must be a finite number, got {ci}.")
+    # The sign is this consumer's business too (the parse layers own only
+    # finiteness): a negative intensity is physically meaningless and
+    # produced a negative CO₂e and a negative "km driven" equivalent. An
+    # explicit 0, by contrast, is a legitimate override (a fully
+    # decarbonised grid) and is honoured — the `or` fallback this replaces
+    # silently folded it into the 500 default, the asymmetry the MCP tool
+    # (which checks for the key's presence) never had.
+    if not math.isfinite(ci) or ci < 0:
+        err(f"--carbon-intensity must be a finite number >= 0, got {ci}.")
         return 1
 
     # Hardware cost — guard against depreciation_months=0 (user-settable via setup)
@@ -373,9 +391,12 @@ def run_fairshare(args: argparse.Namespace) -> int:
     # infinite window reaches window_usage() and is echoed into the --json
     # payload as the invalid JSON literal Infinity; NaN silently degrades
     # to the cumulative view (`nan > 0` is False) instead of the window the
-    # caller asked for. Reject non-finite values where consumed.
-    if not math.isfinite(window):
-        err(f"--window must be a finite number of seconds, got {window}.")
+    # caller asked for. Reject non-finite values where consumed. A negative
+    # window degrades the same silent way (`window > 0` is False), so the
+    # sign is rejected here too; 0 keeps its meaning as the cumulative
+    # sentinel.
+    if not math.isfinite(window) or window < 0:
+        err(f"--window must be a finite number of seconds >= 0, got {window}.")
         return 1
     buckets = meter.list_usage()
     windowed = None
@@ -646,6 +667,16 @@ def _load_config() -> dict[str, Any]:
                     if not isinstance(value, str):
                         value = default
                 elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                    value = default
+                elif not math.isfinite(value):
+                    # JSON accepts NaN/Infinity literals and json.loads
+                    # passes them through as floats: a NaN wattage crashed
+                    # run_summary outright in round(), and an infinite
+                    # price made every total infinite. The config layer's
+                    # own contract for stored numbers is "finite or
+                    # default"; apply it here too.
+                    value = default
+                elif key in _NONNEGATIVE_CONFIG_KEYS and value < 0:
                     value = default
                 normalized[key] = value
             return normalized
