@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -28,10 +29,10 @@ def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
     malformed value (``AICTL_GPU_WATTS=abc``) raise ValueError during import —
     crashing the entire CLI/SDK before the error handler can run, for any
     command that imports this module. A negative value would also silently
-    produce negative cost estimates. So: unset/empty → default; non-numeric or
-    below ``minimum`` → warn on stderr and fall back to default (never crash,
-    never silently accept a bad physical quantity). stderr keeps --json on
-    stdout clean.
+    produce negative cost estimates. So: unset/empty → default; non-numeric,
+    non-finite, or below ``minimum`` → warn on stderr and fall back to default
+    (never crash, never silently accept a bad physical quantity). stderr keeps
+    --json on stdout clean.
     """
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -40,6 +41,10 @@ def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
         val = float(raw)
     except ValueError:
         print(f"  warning: {name}={raw!r} is not a number; using default {default}",
+              file=sys.stderr)
+        return default
+    if not math.isfinite(val):
+        print(f"  warning: {name}={raw!r} is not finite; using default {default}",
               file=sys.stderr)
         return default
     if val < minimum:
