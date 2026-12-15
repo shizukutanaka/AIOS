@@ -6,6 +6,7 @@ from typing import Any
 
 import argparse
 
+from aictl.core.argtypes import positive_int
 from aictl.core.output import ok, err, warn, print_json, print_kv, print_table
 from aictl.runtime.broker import full_detect
 from aictl.runtime.fabric import detect_memory_fabric, generate_placement_policy, generate_damon_config
@@ -32,8 +33,8 @@ def register(sub: Any) -> None:
     monitor.set_defaults(func=run_monitor)
 
     damon = fsub.add_parser("damon", help="Generate DAMON monitoring config for a PID")
-    damon.add_argument("pid", type=int, help="Process PID to monitor")
-    damon.add_argument("--sample-us", type=int, default=5000,
+    damon.add_argument("pid", type=positive_int, help="Process PID to monitor")
+    damon.add_argument("--sample-us", type=positive_int, default=5000,
                        help="DAMON sample interval in microseconds")
     damon.set_defaults(func=run_damon)
 
@@ -182,10 +183,14 @@ def run_monitor(args: argparse.Namespace) -> int:
 
 def run_damon(args: argparse.Namespace) -> int:
     """Generate DAMON monitoring configuration for a process PID."""
-    config = generate_damon_config(
-        pid=args.pid,
-        sample_us=getattr(args, "sample_us", 5000),
-    )
+    try:
+        config = generate_damon_config(
+            pid=args.pid,
+            sample_us=getattr(args, "sample_us", 5000),
+        )
+    except ValueError as exc:
+        err(str(exc))
+        return 1
 
     if getattr(args, "json", False):
         print_json(config)

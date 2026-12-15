@@ -224,7 +224,7 @@ class TestIsolationCommand(unittest.TestCase):
         from aictl.cmd.isolation import run_config
         captured = []
         with patch("aictl.cmd.isolation.print_json", side_effect=captured.append):
-            args = argparse.Namespace(model="llama3:70b", params=70.0, vram=0, ram=128, json=True)
+            args = argparse.Namespace(model="llama3:70b", params=70.0, vram=0, ram=256, json=True)
             ret = run_config(args)
         self.assertEqual(ret, 0)
         # CPU mode: model fully in RAM → larger memory_min

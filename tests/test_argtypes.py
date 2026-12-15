@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import unittest
 
-from aictl.core.argtypes import finite_float, positive_int, nonneg_int
+from aictl.core.argtypes import finite_float, positive_int, nonneg_int, port_number, validate_port
 
 
 class TestPositiveInt(unittest.TestCase):
@@ -67,6 +67,24 @@ class TestFiniteFloat(unittest.TestCase):
     def test_rejects_non_number(self):
         with self.assertRaises(argparse.ArgumentTypeError):
             finite_float("abc")
+
+
+class TestPortNumber(unittest.TestCase):
+    def test_accepts_valid_ports(self):
+        self.assertEqual(port_number("1"), 1)
+        self.assertEqual(port_number("7700"), 7700)
+        self.assertEqual(port_number("65535"), 65535)
+
+    def test_rejects_out_of_range_and_non_integer(self):
+        for bad in ("0", "-1", "65536", "abc", ""):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=bad):
+                port_number(bad)
+
+    def test_validate_port_covers_programmatic_callers(self):
+        self.assertEqual(validate_port(7700), 7700)
+        for bad in (0, -1, 65536, True, 1.5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                validate_port(bad)
 
 
 class TestWiredIntoParser(unittest.TestCase):

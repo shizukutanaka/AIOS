@@ -6,7 +6,7 @@ from typing import Any
 
 import argparse
 
-from aictl.core.argtypes import positive_int
+from aictl.core.argtypes import port_number, positive_int, validate_port
 from aictl.core.constants import DAEMON_HOST, DAEMON_PORT
 from aictl.core.output import ok, err, print_json
 from aictl.core.state import resolve_state_dir
@@ -19,18 +19,18 @@ def register(sub: Any) -> None:
 
     status = dsub.add_parser("status", help="Show daemon status and health")
     status.add_argument("--host", default=DAEMON_HOST)
-    status.add_argument("--port", type=int, default=DAEMON_PORT)
+    status.add_argument("--port", type=port_number, default=DAEMON_PORT)
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=run_status)
 
     stop = dsub.add_parser("stop", help="Stop the running daemon process")
     stop.add_argument("--host", default=DAEMON_HOST)
-    stop.add_argument("--port", type=int, default=DAEMON_PORT)
+    stop.add_argument("--port", type=port_number, default=DAEMON_PORT)
     stop.set_defaults(func=run_stop)
 
     restart = dsub.add_parser("restart", help="Restart the daemon process")
     restart.add_argument("--host", default=DAEMON_HOST)
-    restart.add_argument("--port", type=int, default=DAEMON_PORT)
+    restart.add_argument("--port", type=port_number, default=DAEMON_PORT)
     restart.set_defaults(func=run_restart)
 
     logs = dsub.add_parser("logs", help="Show recent daemon log entries")
@@ -96,10 +96,19 @@ def _find_daemon_pid(port: int) -> int | None:
     return None
 
 
+def _namespace_port(args: argparse.Namespace) -> int:
+    """Validate a programmatically supplied daemon port (parser bypasses)."""
+    return validate_port(getattr(args, "port", DAEMON_PORT))
+
+
 def run_status(args: argparse.Namespace) -> int:
     """Query daemon health endpoint."""
     host = getattr(args, "host", DAEMON_HOST)
-    port = getattr(args, "port", DAEMON_PORT)
+    try:
+        port = _namespace_port(args)
+    except ValueError as exc:
+        err(str(exc))
+        return 1
     health = _query_health(host, port)
 
     if health is None:
@@ -137,7 +146,11 @@ def run_stop(args: argparse.Namespace) -> int:
     """Stop the running daemon via SIGTERM."""
     import signal
     host = getattr(args, "host", DAEMON_HOST)
-    port = getattr(args, "port", DAEMON_PORT)
+    try:
+        port = _namespace_port(args)
+    except ValueError as exc:
+        err(str(exc))
+        return 1
     pid = _find_daemon_pid(port)
     if pid is None:
         err(f"No daemon process found on port {port}")

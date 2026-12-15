@@ -20,6 +20,45 @@ from __future__ import annotations
 import argparse
 import math
 
+from aictl.core.constants import TCP_PORT_MAX, TCP_PORT_MIN
+
+
+def validate_port(value: object, *, flag: str = "--port") -> int:
+    """Validate a TCP listener/connect port as an integer in the bindable range.
+
+    ``type=int`` accepts values the kernel can never bind (negative or
+    >65535); those then surface deep inside ``HTTPServer`` as an
+    ``OverflowError`` that the top-level handler misclassifies as an internal
+    bug. This validator is shared by argparse and by handlers that receive a
+    programmatically constructed Namespace.
+    """
+    if isinstance(value, bool):
+        raise ValueError(
+            f"{flag} must be an integer from {TCP_PORT_MIN} to {TCP_PORT_MAX}, got {value}")
+    if isinstance(value, int):
+        n = value
+    elif isinstance(value, str):
+        try:
+            n = int(value.strip())
+        except ValueError:
+            raise ValueError(
+                f"{flag} must be an integer from {TCP_PORT_MIN} to {TCP_PORT_MAX}, got {value!r}")
+    else:
+        raise ValueError(
+            f"{flag} must be an integer from {TCP_PORT_MIN} to {TCP_PORT_MAX}, got {value!r}")
+    if not TCP_PORT_MIN <= n <= TCP_PORT_MAX:
+        raise ValueError(
+            f"{flag} must be an integer from {TCP_PORT_MIN} to {TCP_PORT_MAX}, got {n}")
+    return n
+
+
+def port_number(value: str, *, flag: str = "--port") -> int:
+    """argparse type: a TCP port in the valid user range 1-65535."""
+    try:
+        return validate_port(value, flag=flag)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
+
 
 def positive_int(value: str) -> int:
     """argparse type: a strictly positive integer (>= 1).
