@@ -11,6 +11,9 @@ from typing import Any
 import argparse
 
 import json
+from functools import partial
+
+from aictl.core.argtypes import port_number, validate_port
 from aictl.core.constants import AICTL_VERSION, MOCK_ENGINE_PORT, DAEMON_PORT, DAEMON_HOST
 import signal
 import tempfile
@@ -25,8 +28,8 @@ from aictl.core.state import StateStore, NodeState
 def register(sub: Any) -> None:
     """Register CLI subcommand and arguments."""
     p = sub.add_parser("demo", help="Run full stack demo (mock engine + daemon)")
-    p.add_argument("--engine-port", type=int, default=MOCK_ENGINE_PORT)
-    p.add_argument("--daemon-port", type=int, default=DAEMON_PORT)
+    p.add_argument("--engine-port", type=partial(port_number, flag="--engine-port"), default=MOCK_ENGINE_PORT)
+    p.add_argument("--daemon-port", type=partial(port_number, flag="--daemon-port"), default=DAEMON_PORT)
     p.add_argument("--auto", action="store_true", help="Auto-run demo scenario then exit")
     p.add_argument("--host", default=DAEMON_HOST,
                    help="Address to bind (default: loopback). Use 0.0.0.0 only "
@@ -36,8 +39,12 @@ def register(sub: Any) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Execute the demo command."""
-    engine_port = getattr(args, "engine_port", MOCK_ENGINE_PORT)
-    daemon_port = getattr(args, "daemon_port", DAEMON_PORT)
+    try:
+        engine_port = validate_port(getattr(args, "engine_port", MOCK_ENGINE_PORT), flag="--engine-port")
+        daemon_port = validate_port(getattr(args, "daemon_port", DAEMON_PORT), flag="--daemon-port")
+    except ValueError as exc:
+        err(str(exc))
+        return 1
     auto = getattr(args, "auto", False)
     host = getattr(args, "host", DAEMON_HOST)
 

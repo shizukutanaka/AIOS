@@ -11,6 +11,8 @@ from __future__ import annotations
 
 # ── Network Defaults ──────────────────────────────────
 DAEMON_HOST = "127.0.0.1"
+TCP_PORT_MIN = 1
+TCP_PORT_MAX = 65535
 DAEMON_PORT = 7700
 PROXY_PORT = 8080
 MOCK_ENGINE_PORT = 9999

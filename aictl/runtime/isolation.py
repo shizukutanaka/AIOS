@@ -105,6 +105,15 @@ def generate_isolation_for_model(
     if not math.isfinite(model_params_b) or model_params_b <= 0:
         raise ValueError(
             f"model_params_b must be a positive finite number, got {model_params_b}")
+    # VRAM and RAM are physical capacities too. A negative VRAM value used to
+    # fall through the `vram_gb > 0` test and be silently folded into CPU mode,
+    # multiplying the generated MemoryMin by roughly ten; --ram was accepted
+    # and then ignored entirely. Zero remains the documented/legacy sentinel:
+    # vram=0 means CPU mode, ram=0 means the caller did not state a capacity.
+    for name, value in (("vram_gb", vram_gb), ("ram_gb", ram_gb)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be a finite number >= 0, got {value}")
     # Estimate memory: 2 bytes/param (FP16) + 20% KV cache overhead
     # params_b is in billions, 1B params × 2 bytes = 2 GB
     model_ram_gb = model_params_b * 2 * 1.2
@@ -115,6 +124,11 @@ def generate_isolation_for_model(
     else:
         # CPU mode: model is fully in RAM
         cpu_ram_gb = model_ram_gb
+
+    if ram_gb and cpu_ram_gb > ram_gb:
+        raise ValueError(
+            f"ram_gb={ram_gb} is insufficient: {cpu_ram_gb:.1f} GB of CPU RAM "
+            "is required for this isolation config")
 
     config = IsolationConfig(
         name=model_name.replace("/", "-").replace(":", "-"),

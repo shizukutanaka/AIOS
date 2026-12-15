@@ -149,15 +149,28 @@ def generate_damon_config(pid: int, sample_us: int = 5000,
       - Cold pages (eviction candidates)
       - Access frequency distribution
 
-    Returns dict with sysfs paths and values to write.
+    Returns dict with sysfs paths and values to write, in write order.
     """
+    for name, value in (("pid", pid), ("sample_us", sample_us), ("aggr_us", aggr_us)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be an integer >= 1, got {value}")
+    base = "/sys/kernel/mm/damon/admin/kdamonds"
     return {
         "description": f"DAMON config for PID {pid}",
         "sysfs_writes": {
-            "/sys/kernel/mm/damon/admin/kdamonds/0/contexts/0/targets/0/pid_target": str(pid),
-            "/sys/kernel/mm/damon/admin/kdamonds/0/contexts/0/monitoring_attrs/intervals/sample_us": str(sample_us),
-            "/sys/kernel/mm/damon/admin/kdamonds/0/contexts/0/monitoring_attrs/intervals/aggr_us": str(aggr_us),
-            "/sys/kernel/mm/damon/admin/kdamonds/0/state": "on",
+            # These first four writes create/configure the kdamond, context,
+            # and target directories. The pre-fix output began at pid_target,
+            # a path that does not exist on a fresh DAMON sysfs tree (only
+            # kdamonds/nr_kdamonds exists), so the printed commands could not
+            # be followed in order.
+            f"{base}/nr_kdamonds": "1",
+            f"{base}/0/contexts/nr_contexts": "1",
+            f"{base}/0/contexts/0/operations": "vaddr",
+            f"{base}/0/contexts/0/targets/nr_targets": "1",
+            f"{base}/0/contexts/0/targets/0/pid_target": str(pid),
+            f"{base}/0/contexts/0/monitoring_attrs/intervals/sample_us": str(sample_us),
+            f"{base}/0/contexts/0/monitoring_attrs/intervals/aggr_us": str(aggr_us),
+            f"{base}/0/state": "on",
         },
         "notes": [
             "DAMON requires CONFIG_DAMON=y in kernel config",

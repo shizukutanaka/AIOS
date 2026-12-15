@@ -6,7 +6,7 @@ from typing import Any
 
 import argparse
 
-from aictl.core.argtypes import finite_float
+from aictl.core.argtypes import finite_float, nonneg_int
 from aictl.core.output import ok, err, print_json, print_kv, print_table
 from aictl.runtime.isolation import (
     detect_cpu_isolation_support,
@@ -27,14 +27,14 @@ def register(sub: Any) -> None:
     cfg = isub.add_parser("config", help="Generate isolation config for a model")
     cfg.add_argument("model", help="Model name (e.g. llama3:8b)")
     cfg.add_argument("--params", type=finite_float, default=7.0, help="Parameter count in billions")
-    cfg.add_argument("--vram", type=int, default=0, help="Available VRAM in GB (0=CPU mode)")
-    cfg.add_argument("--ram", type=int, default=0, help="Available RAM in GB")
+    cfg.add_argument("--vram", type=nonneg_int, default=0, help="Available VRAM in GB (0=CPU mode)")
+    cfg.add_argument("--ram", type=nonneg_int, default=0, help="Available RAM in GB")
     cfg.set_defaults(func=run_config)
 
     apply = isub.add_parser("apply", help="Generate systemd slice unit for a model")
     apply.add_argument("model", help="Model name")
     apply.add_argument("--params", type=finite_float, default=7.0, help="Parameter count in billions")
-    apply.add_argument("--vram", type=int, default=0, help="Available VRAM in GB")
+    apply.add_argument("--vram", type=nonneg_int, default=0, help="Available VRAM in GB")
     apply.add_argument("--output", default="", help="Write slice file to path (default: stdout)")
     apply.set_defaults(func=run_apply)
 
@@ -63,12 +63,16 @@ def run_detect(args: argparse.Namespace) -> int:
 
 def run_config(args: argparse.Namespace) -> int:
     """Generate an IsolationConfig for the specified model."""
-    cfg = generate_isolation_for_model(
-        model_name=args.model,
-        model_params_b=getattr(args, "params", 7.0),
-        vram_gb=getattr(args, "vram", 0),
-        ram_gb=getattr(args, "ram", 0),
-    )
+    try:
+        cfg = generate_isolation_for_model(
+            model_name=args.model,
+            model_params_b=getattr(args, "params", 7.0),
+            vram_gb=getattr(args, "vram", 0),
+            ram_gb=getattr(args, "ram", 0),
+        )
+    except ValueError as exc:
+        err(str(exc))
+        return 1
 
     if getattr(args, "json", False):
         print_json({
@@ -98,11 +102,15 @@ def run_config(args: argparse.Namespace) -> int:
 
 def run_apply(args: argparse.Namespace) -> int:
     """Generate a systemd slice unit and optionally write it to disk."""
-    cfg = generate_isolation_for_model(
-        model_name=args.model,
-        model_params_b=getattr(args, "params", 7.0),
-        vram_gb=getattr(args, "vram", 0),
-    )
+    try:
+        cfg = generate_isolation_for_model(
+            model_name=args.model,
+            model_params_b=getattr(args, "params", 7.0),
+            vram_gb=getattr(args, "vram", 0),
+        )
+    except ValueError as exc:
+        err(str(exc))
+        return 1
     unit = generate_systemd_slice(cfg)
     output = getattr(args, "output", "")
 
