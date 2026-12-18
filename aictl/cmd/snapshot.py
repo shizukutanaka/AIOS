@@ -244,7 +244,8 @@ def run_export(args: argparse.Namespace) -> int:
 
     try:
         from pathlib import Path
-        Path(out_path).write_text(_json.dumps(data, indent=2))
+        from aictl.core.atomicio import atomic_write_text
+        atomic_write_text(Path(out_path), _json.dumps(data, indent=2), mode=0o600)
     except OSError as e:
         err(f"Cannot write to {out_path}: {e}")
         return 1

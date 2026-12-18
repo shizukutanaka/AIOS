@@ -17,7 +17,7 @@ print(answer.cost)  # '$0.000047' — per-call cost, always visible
 設定不要。モデル選定不要。aictl が自動で適切なモデルを選び、起動し、結果を返します。
 
 ```
-4523 tests | 182 modules | 40,000+ lines | zero external Python deps
+4524 tests | 182 modules | 40,000+ lines | zero external Python deps
 ```
 
 ## What aictl does that competitors don't
@@ -211,7 +211,7 @@ curl http://localhost:9999/v1/models   # Mock engine
 ## Testing
 
 ```bash
-make test       # 4523 Python tests
+make test       # 4524 Python tests
 make go-test    # 17 Go tests
 make gate       # Full quality gate
 make demo       # E2E demo

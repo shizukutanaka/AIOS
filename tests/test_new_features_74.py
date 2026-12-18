@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import tempfile
 import time
@@ -170,6 +171,29 @@ class TestSnapshotExportImport(unittest.TestCase):
         self.assertTrue(captured[0]["exported"])
         exported_data = json.loads(pathlib.Path(out_file).read_text())
         self.assertEqual(exported_data["snapshot_id"], snap_data["snapshot_id"])
+
+    def test_run_export_preserves_owner_only_permissions_for_embedded_secret(self):
+        from aictl.cmd.snapshot import run_export
+        snap_data = self._make_snap_data()
+        snap_data["config"] = {"fallback": {"api_key": "secret-probe"}}
+        tmpdir = pathlib.Path(tempfile.mkdtemp())
+        snap_file = tmpdir / f"{snap_data['snapshot_id']}.json"
+        snap_file.write_text(json.dumps(snap_data))
+        out_file = tmpdir / "exported.json"
+        old_umask = os.umask(0o022)
+        try:
+            with patch("aictl.cmd.snapshot.StateStore"), \
+                 patch("aictl.cmd.snapshot.SnapshotManager") as MockMgr:
+                MockMgr.return_value._find_snapshot.return_value = snap_file
+                args = argparse.Namespace(id="snap_001", state_dir=None,
+                                          output=str(out_file), json=True)
+                ret = run_export(args)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(ret, 0)
+        self.assertEqual(json.loads(out_file.read_text())["config"]["fallback"]["api_key"],
+                         "secret-probe")
+        self.assertEqual(out_file.stat().st_mode & 0o777, 0o600)
 
     def test_run_export_not_found(self):
         from aictl.cmd.snapshot import run_export
