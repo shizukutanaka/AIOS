@@ -105,14 +105,21 @@ class TestFairQueue(unittest.TestCase):
         res1: list[tuple[bool, str]] = []
 
         def w1() -> None:
-            t = q.acquire("w1", service=1.0, timeout=0.05)
+            t = q.acquire("w1", service=1.0, timeout=0.5)
             res1.append((t.admitted, t.reason))
             if t.admitted:
                 q.release(t)
 
         th = threading.Thread(target=w1)
         th.start()
-        time.sleep(0.01)
+        # Wait until w1 is actually queued instead of assuming a fixed sleep
+        # is enough; under CPU load the thread may not have run yet, which
+        # made this test fail intermittently with a "timeout" reason for w2.
+        for _ in range(200):
+            if q.stats()["waiting"] == 1:
+                break
+            time.sleep(0.0005)
+        self.assertEqual(q.stats()["waiting"], 1)
         # While w1 is queued, queue depth is 1 == max_depth -> w2 rejected immediately
         t2 = q.acquire("w2", service=2.0, timeout=0.05)
         self.assertFalse(t2.admitted)
