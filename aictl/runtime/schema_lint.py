@@ -35,6 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from aictl.core.json_depth import json_depth_error
+
 # Fields that carry the model's working-out. Kept deliberately short and
 # unambiguous — a false positive here tells someone their schema is wrong when
 # it isn't, which is worse than staying quiet.
@@ -122,6 +124,11 @@ def lint_schema(schema: Any) -> list[Finding]:
         return [Finding(rule="not_an_object", severity="warn",
                         message="Schema is not a JSON object, so no design "
                                 "review is possible.")]
+
+    depth_error = json_depth_error(schema, "schema")
+    if depth_error:
+        return [Finding(rule="input_too_deep", severity="warn",
+                        message=depth_error)]
 
     findings = _check_reasoning_order(schema)
     walked = list(_walk(schema))

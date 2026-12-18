@@ -203,11 +203,18 @@ def run_lint(args: argparse.Namespace) -> int:
         else:
             with open(args.schema, encoding="utf-8") as f:
                 schema = json.load(f)
+    except RecursionError:
+        err("Schema JSON is too deeply nested")
+        return 1
     except (OSError, json.JSONDecodeError) as e:
         err(f"Cannot read schema: {e}")
         return 1
 
     findings = lint_schema(schema)
+
+    if findings and findings[0].rule == "input_too_deep":
+        err(findings[0].message)
+        return 1
 
     if getattr(args, "json", False):
         print_json({"findings": [f.to_dict() for f in findings],
@@ -239,6 +246,9 @@ def run_validate(args: argparse.Namespace) -> int:
         else:
             with open(args.data, encoding="utf-8") as f:
                 instance = json.load(f)
+    except RecursionError:
+        err("Instance JSON is too deeply nested")
+        return 1
     except (OSError, json.JSONDecodeError) as e:
         err(f"Cannot read instance: {e}")
         return 1
@@ -246,6 +256,9 @@ def run_validate(args: argparse.Namespace) -> int:
     try:
         with open(args.schema, encoding="utf-8") as f:
             schema = json.load(f)
+    except RecursionError:
+        err("Schema JSON is too deeply nested")
+        return 1
     except (OSError, json.JSONDecodeError) as e:
         err(f"Cannot read schema: {e}")
         return 1

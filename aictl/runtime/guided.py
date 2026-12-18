@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from aictl.core.json_depth import json_depth_error
+
 # ── Backend catalog ─────────────────────────────────────────────────
 # backend → (relative speed 1-5, requirement, when_to_use)
 BACKEND_INFO: dict[str, tuple[int, str, str]] = {
@@ -130,6 +132,17 @@ def validate_json_schema(instance: Any, schema: dict[str, Any],
     items, minItems/maxItems, minimum/maximum/exclusive*, minLength/maxLength,
     pattern, minProperties/maxProperties.
     """
+    for label, value in (("instance", instance), ("schema", schema)):
+        depth_error = json_depth_error(value, label)
+        if depth_error:
+            return [f"{_path}: {depth_error}"]
+
+    return _validate_json_schema(instance, schema, _path)
+
+
+def _validate_json_schema(instance: Any, schema: dict[str, Any],
+                          _path: str = "$") -> list[str]:
+    """Recursive validator after the public entry point's depth preflight."""
     errors: list[str] = []
 
     # type (may be a list of allowed types)
@@ -187,8 +200,8 @@ def validate_json_schema(instance: Any, schema: dict[str, Any],
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for i, item in enumerate(instance):
-                errors.extend(validate_json_schema(item, item_schema,
-                                                   f"{_path}[{i}]"))
+                errors.extend(_validate_json_schema(item, item_schema,
+                                                    f"{_path}[{i}]"))
 
     # objects
     if isinstance(instance, dict):
@@ -198,8 +211,8 @@ def validate_json_schema(instance: Any, schema: dict[str, Any],
         props = schema.get("properties", {})
         for key, subschema in props.items():
             if key in instance and isinstance(subschema, dict):
-                errors.extend(validate_json_schema(instance[key], subschema,
-                                                   f"{_path}.{key}"))
+                errors.extend(_validate_json_schema(instance[key], subschema,
+                                                    f"{_path}.{key}"))
         if schema.get("additionalProperties") is False:
             extra = [k for k in instance if k not in props]
             if extra:

@@ -138,6 +138,7 @@ API_KEY_PREFIX = "aios-"
 API_KEY_LENGTH = 32          # Characters after prefix
 STATE_DIR_PERMISSIONS = 0o700
 MAX_REQUEST_BODY = 1 * 1024 * 1024   # 1 MiB — daemon POST body cap
+MAX_INPUT_DEPTH = 100
 SQLITE_INT64_MAX = 2**63 - 1          # largest value SQLite INTEGER can store
 
 # ── Container / K8s ──────────────────────────────────
