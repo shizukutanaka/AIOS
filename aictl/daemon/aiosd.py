@@ -33,6 +33,7 @@ from aictl.metrics.slo import read_psi, InferenceMetrics, SLOTarget, check_slo
 
 
 from aictl.core.constants import DAEMON_HOST, DAEMON_PORT, MAX_REQUEST_BODY
+from aictl.daemon.hostguard import cors_origin, validate_host_origin
 
 DEFAULT_HOST = DAEMON_HOST
 DEFAULT_PORT = DAEMON_PORT
@@ -55,13 +56,27 @@ class AIOSHandler(BaseHTTPRequestHandler):
         # Suppress default access logs; use structured logging later
         pass
 
+    def parse_request(self) -> bool:
+        """Parse and validate a request before dispatching it."""
+        if not super().parse_request():
+            return False
+        allowed, message = validate_host_origin(self)
+        if not allowed:
+            self.close_connection = True
+            self._json_response({"error": message}, 403)
+            return False
+        return True
+
     def _json_response(self, data: Any, status: int = 200) -> None:
         """Return a JSON HTTP response with the given status and body dict."""
         body = json.dumps(data, indent=2, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = cors_origin(self)
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(body)
 
@@ -160,7 +175,10 @@ class AIOSHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         """Do options."""
         self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = cors_origin(self)
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -668,6 +686,7 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
             print(f"aiosd: cannot bind {host}:{port}: {e}", file=_sys.stderr)
         raise SystemExit(1)
     server._start_time = time.time()  # type: ignore
+    setattr(server, "aios_bind_host", host)
 
     # Start SLO Governor (only now that we own the port)
     from aictl.daemon.governor import GovernorDaemon

@@ -22,6 +22,7 @@ from aictl.runtime.router import BrokerRouter, RouteRequest
 from aictl.core.config import load_config
 from aictl.core.state import StateStore
 from aictl.core.constants import PROXY_PORT, DAEMON_HOST
+from aictl.daemon.hostguard import cors_origin, validate_host_origin
 
 _MAX_BODY_BYTES = 100 * 1024 * 1024  # 100 MB cap to prevent memory exhaustion
 
@@ -48,6 +49,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: Any, *args: Any) -> None:
         """Log message."""
         pass
+
+    def parse_request(self) -> bool:
+        """Parse and validate a request before dispatching it."""
+        if not super().parse_request():
+            return False
+        allowed, message = validate_host_origin(self)
+        if not allowed:
+            self.close_connection = True
+            self._error(403, message)
+            return False
+        return True
 
     def _get_router(self) -> BrokerRouter:
         """Retrieve and return the requested value."""
@@ -150,7 +162,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         """Do options."""
         self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = cors_origin(self)
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
@@ -879,7 +894,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = cors_origin(self)
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
@@ -910,6 +928,7 @@ def serve_proxy(host: str = DAEMON_HOST, port: int = PROXY_PORT,
     tracker = prefix_route.get_default_tracker()
     was_persisting = tracker.persistence_enabled()
     with HTTPServer((host, port), ProxyHandler) as server:
+        setattr(server, "aios_bind_host", host)
         print(f"AI OS completions proxy on http://{host}:{port}/v1/chat/completions")
         prefix_route.truncate_reuse_log()
         tracker.enable_persistence()

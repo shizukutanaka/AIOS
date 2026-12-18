@@ -76,6 +76,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         daemon = ThreadedHTTPServer((host, daemon_port), AIOSHandler)
         daemon._start_time = time.time()
+        setattr(daemon, "aios_bind_host", host)
         daemon_thread = threading.Thread(target=daemon.serve_forever, daemon=True)
         daemon_thread.start()
         ok(f"Daemon started on :{daemon_port}")
