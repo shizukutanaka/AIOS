@@ -9,7 +9,11 @@ import argparse
 from aictl.core.output import ok, print_json, print_table
 from aictl.core.config import load_config
 from aictl.core.state import StateStore
-from aictl.runtime.continuity import ContextContinuityEngine, ContextSnapshot
+from aictl.runtime.continuity import (
+    ContextContinuityEngine,
+    ContextSnapshot,
+    validate_context_snapshot_record,
+)
 from aictl.core.argtypes import nonneg_int
 
 
@@ -233,8 +237,9 @@ def run_import(args: argparse.Namespace) -> int:
     if not isinstance(data, dict):
         err("Invalid snapshot file: expected a JSON object")
         return 1
-    if "snapshot_id" not in data or "engine" not in data:
-        err("Invalid snapshot file: missing snapshot_id or engine")
+    problems = validate_context_snapshot_record(data)
+    if problems:
+        err(f"Invalid snapshot file: {'; '.join(problems)}")
         return 1
 
     engine = ContextContinuityEngine()

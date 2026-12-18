@@ -38,6 +38,33 @@ class ContextSnapshot:
     status: str = "pending"  # pending | saved | restored | expired | failed
 
 
+def validate_context_snapshot_record(data: Any) -> list[str]:
+    """Return type-validation problems for a context snapshot record."""
+    if not isinstance(data, dict):
+        return [f"snapshot record must be an object, got {type(data).__name__}"]
+
+    problems: list[str] = []
+    for field_name in ("snapshot_id", "engine", "model"):
+        if field_name not in data:
+            problems.append(f"missing required field: {field_name}")
+        elif not isinstance(data[field_name], str):
+            problems.append(
+                f"{field_name} must be a string, got {type(data[field_name]).__name__}")
+
+    for field_name in ("created_at", "size_bytes", "num_entries", "ttl_seconds"):
+        if field_name in data and (
+                isinstance(data[field_name], bool)
+                or not isinstance(data[field_name], (int, float))):
+            problems.append(
+                f"{field_name} must be a number, got {type(data[field_name]).__name__}")
+
+    if "metadata" in data and not isinstance(data["metadata"], dict):
+        problems.append(f"metadata must be an object, got {type(data['metadata']).__name__}")
+    if "status" in data and not isinstance(data["status"], str):
+        problems.append(f"status must be a string, got {type(data['status']).__name__}")
+    return problems
+
+
 class ContextContinuityEngine:
     """Manage KV cache persistence for inference engines."""
 
@@ -269,20 +296,8 @@ class ContextContinuityEngine:
         if not isinstance(data, list):
             return []
         snapshots: list[ContextSnapshot] = []
-        numeric_fields = ("created_at", "size_bytes", "num_entries", "ttl_seconds")
         for item in data:
-            if not isinstance(item, dict):
-                continue
-            if any(not isinstance(item.get(field), str)
-                   for field in ("snapshot_id", "engine", "model")):
-                continue
-            if any(field in item and
-                   (isinstance(item[field], bool) or not isinstance(item[field], (int, float)))
-                   for field in numeric_fields):
-                continue
-            if "metadata" in item and not isinstance(item["metadata"], dict):
-                continue
-            if "status" in item and not isinstance(item["status"], str):
+            if validate_context_snapshot_record(item):
                 continue
             try:
                 snapshots.append(ContextSnapshot(**{
