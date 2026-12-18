@@ -156,6 +156,17 @@ class TestAIOSDHostOrigin(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertIn(b"Host header is not allowed", body)
 
+    def test_oversized_port_is_rejected_without_crashing(self):
+        # A port with thousands of digits must not escape parse_host_header
+        # as an unhandled ValueError (Python's int conversion digit limit);
+        # it is a malformed Host and gets the same clean 403.
+        for host in ("localhost:" + "9" * 5000, "[::1]:" + "9" * 5000):
+            status, _acao, _vary, body = _request(
+                self.port, "GET", "/v1/health", host=host,
+            )
+            self.assertEqual(status, 403, host[:24])
+            self.assertIn(b"Host header is not allowed", body)
+
     def test_malformed_origin_is_rejected_without_crashing_the_handler(self):
         for origin in ("http://[::1", "https://evil.example/path"):
             status, acao, _vary, body = _request(

@@ -58,14 +58,14 @@ def parse_host_header(raw: str) -> tuple[str, int | None] | None:
             if not rest.startswith(":"):
                 return None
             port_text = rest[1:]
-            if not port_text.isdigit():
+            if not port_text.isdigit() or len(port_text) > 5:
                 return None
             port = int(port_text)
     elif value.count(":") > 1:
         return None
     elif ":" in value:
         host, port_text = value.rsplit(":", 1)
-        if not port_text.isdigit():
+        if not port_text.isdigit() or len(port_text) > 5:
             return None
         port = int(port_text)
     else:
