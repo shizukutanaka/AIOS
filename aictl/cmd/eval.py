@@ -52,6 +52,8 @@ def _load_suite_file(path: Path) -> tuple[dict[str, Any] | None, str]:
     """
     try:
         data = json.loads(path.read_text())
+    except RecursionError:
+        return None, f"Could not read {path.name}: JSON is too deeply nested"
     except (OSError, ValueError) as e:
         return None, f"Could not read {path.name}: not valid JSON ({e})"
     if not isinstance(data, dict):
@@ -200,12 +202,32 @@ def _llm_judge(output: str, assertion: dict[str, Any]) -> tuple[bool, str]:
 
 # ── Runner ───────────────────────────────────────────────
 
+def _case_shape_error(case_id: str, message: str) -> dict[str, Any]:
+    """A malformed suite element is one failed case, never a runner crash."""
+    return {
+        "id": case_id,
+        "passed": False,
+        "error": message,
+        "output_preview": "",
+        "latency_ms": 0,
+        "cost_usd": 0.0,
+        "assertions": [],
+    }
+
+
 def _run_case(case: dict[str, Any], model: str) -> dict[str, Any]:
     """Run one eval case and return a result dict."""
     case_id = case.get("id", "unnamed")
     prompt_template = case.get("prompt", "")
     inputs = case.get("inputs", {})
     assertions = case.get("assertions", [])
+
+    if not isinstance(prompt_template, str):
+        return _case_shape_error(
+            str(case_id), f"malformed case: prompt must be a string, got {type(prompt_template).__name__}")
+    if not isinstance(inputs, dict):
+        return _case_shape_error(
+            str(case_id), f"malformed case: inputs must be a JSON object, got {type(inputs).__name__}")
 
     # Substitute {{variable}} placeholders
     prompt = prompt_template
@@ -229,7 +251,16 @@ def _run_case(case: dict[str, Any], model: str) -> dict[str, Any]:
 
     # Evaluate assertions
     results = []
+    if not isinstance(assertions, list):
+        assertions = [assertions]
     for assertion in assertions:
+        if not isinstance(assertion, dict):
+            results.append({
+                "type": None,
+                "passed": False,
+                "reason": f"malformed assertion: must be a JSON object, got {type(assertion).__name__}",
+            })
+            continue
         try:
             passed, reason = _check_assertion(assertion, output, latency_ms, cost_usd, prompt)
         except (TypeError, ValueError, OverflowError) as e:
@@ -348,6 +379,11 @@ def run_eval(args: argparse.Namespace) -> int:
     cases = suite.get("cases", [])
     model = getattr(args, "model", "auto") or suite.get("model", "auto")
 
+    if not isinstance(cases, list):
+        from aictl.core.output import err
+        err(f"Suite field 'cases' must be a JSON array, got {type(cases).__name__}")
+        return 1
+
     if not cases:
         from aictl.core.output import warn
         warn("No test cases in suite.")
@@ -362,9 +398,15 @@ def run_eval(args: argparse.Namespace) -> int:
     results = []
     passed = 0
 
-    for case in cases:
-        case_id = case.get("id", "unnamed")
-        result = _run_case(case, model)
+    for index, case in enumerate(cases, start=1):
+        if not isinstance(case, dict):
+            case_id = f"case-{index}"
+            result = _case_shape_error(
+                case_id,
+                f"malformed case: must be a JSON object, got {type(case).__name__}")
+        else:
+            case_id = case.get("id", "unnamed")
+            result = _run_case(case, model)
         results.append(result)
 
         if result["passed"]:
@@ -376,6 +418,8 @@ def run_eval(args: argparse.Namespace) -> int:
             cost = f"${result['cost_usd']:.6f}" if result["cost_usd"] > 0 else "$0 (cached)"
             print(f"  {icon}  {case_id:<32} {latency:>7}  {cost}")
             if not result["passed"]:
+                if result["error"]:
+                    print(f"       ↳ ERROR {result['error']}")
                 for ar in result["assertions"]:
                     if not ar["passed"]:
                         print(f"       ↳ FAIL [{ar['type']}] {ar['reason']}")

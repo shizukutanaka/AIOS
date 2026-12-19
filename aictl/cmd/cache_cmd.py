@@ -158,12 +158,27 @@ def run_warm(args: argparse.Namespace) -> int:
             continue
         try:
             obj = json.loads(line)
+        except RecursionError:
+            errors.append(f"line {i}: JSON is too deeply nested")
+            continue
         except json.JSONDecodeError as e:
             errors.append(f"line {i}: invalid JSON — {e}")
+            continue
+        if not isinstance(obj, dict):
+            errors.append(f"line {i}: entry must be a JSON object")
             continue
         missing = [k for k in ("prompt", "response", "model") if k not in obj]
         if missing:
             errors.append(f"line {i}: missing fields {missing}")
+            continue
+        wrong_types = [k for k in ("prompt", "response", "model")
+                       if not isinstance(obj[k], str)]
+        if wrong_types:
+            errors.append(f"line {i}: fields must be strings {wrong_types}")
+            continue
+        tokens = obj.get("tokens", 0)
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+            errors.append(f"line {i}: tokens must be a non-negative integer")
             continue
         entries.append(obj)
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
 import threading
 import time
@@ -210,7 +211,11 @@ class KeyManager:
                    for field in integer_fields):
                 continue
             if any(field in key_data and
-                   (isinstance(key_data[field], bool) or not isinstance(key_data[field], (int, float)))
+                   (isinstance(key_data[field], bool)
+                    or not isinstance(key_data[field], (int, float))
+                    or (isinstance(key_data[field], float)
+                        and not math.isfinite(key_data[field]))
+                    or key_data[field] < 0)
                    for field in numeric_fields):
                 continue
             clean[key_id] = key_data

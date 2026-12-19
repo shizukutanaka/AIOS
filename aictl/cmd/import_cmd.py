@@ -51,6 +51,12 @@ def run(args: argparse.Namespace) -> int:
 
     try:
         bundle = json.loads(path.read_text())
+    except RecursionError:
+        msg = "failed to read bundle: JSON is too deeply nested"
+        err(msg)
+        if getattr(args, "json", False):
+            print_json({"success": False, "error": msg})
+        return 1
     except (json.JSONDecodeError, OSError) as e:
         err(f"Failed to read bundle: {e}")
         if getattr(args, "json", False):

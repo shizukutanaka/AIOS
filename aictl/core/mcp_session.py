@@ -21,6 +21,7 @@ When a client opts in via `session/create`, `session/resume`, `session/get`,
 from __future__ import annotations
 
 import json
+import math
 import re
 import secrets
 import time
@@ -140,12 +141,45 @@ class MCPSessionStore:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 return None
+
+            # asdict(MCPSession) writes exact JSON types. Coercing strings with
+            # float()/int() would silently turn a malformed persisted value
+            # into a valid one, and NaN timestamps make every expiry comparison
+            # false — which re-opens the expiry guard forever. Treat those
+            # records as unusable instead of repairing them in memory.
+            def finite_time(value: Any) -> bool:
+                if (isinstance(value, bool)
+                        or not isinstance(value, (int, float)) or value <= 0):
+                    return False
+                try:
+                    # Epoch timestamps are floating-point values. An integer so
+                    # large that it cannot enter that domain is corrupt input,
+                    # not a valid historical writer shape.
+                    return math.isfinite(float(value))
+                except OverflowError:
+                    return False
+
+            stored_id = data.get("session_id", session_id)
+            created_at = data.get("created_at", 0.0)
+            updated_at = data.get("updated_at", 0.0)
+            ttl_seconds = data.get("ttl_seconds", DEFAULT_MCP_SESSION_TTL)
+            protocol_version = data.get("protocol_version", "")
+            if (not isinstance(stored_id, str)
+                    or not finite_time(created_at)
+                    or not finite_time(updated_at)
+                    or isinstance(ttl_seconds, bool)
+                    or not isinstance(ttl_seconds, int)
+                    or ttl_seconds <= 0
+                    or not isinstance(protocol_version, str)):
+                return None
+            validate_session_id(stored_id)
+
             session = MCPSession(
-                session_id=str(data.get("session_id", session_id)),
-                created_at=float(data.get("created_at", 0.0) or 0.0),
-                updated_at=float(data.get("updated_at", 0.0) or 0.0),
-                ttl_seconds=int(data.get("ttl_seconds", DEFAULT_MCP_SESSION_TTL) or DEFAULT_MCP_SESSION_TTL),
-                protocol_version=str(data.get("protocol_version", "")),
+                session_id=stored_id,
+                created_at=created_at,
+                updated_at=updated_at,
+                ttl_seconds=ttl_seconds,
+                protocol_version=protocol_version,
                 client_info=data.get("client_info", {}) if isinstance(data.get("client_info"), dict) else {},
                 context=data.get("context", {}) if isinstance(data.get("context"), dict) else {},
                 history=data.get("history", []) if isinstance(data.get("history"), list) else [],

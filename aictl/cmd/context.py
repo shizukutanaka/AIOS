@@ -227,6 +227,9 @@ def run_import(args: argparse.Namespace) -> int:
 
     try:
         data = json.loads(f.read_text())
+    except RecursionError:
+        err("Invalid JSON: too deeply nested")
+        return 1
     except (json.JSONDecodeError, OSError) as exc:
         err(f"Invalid JSON: {exc}")
         return 1

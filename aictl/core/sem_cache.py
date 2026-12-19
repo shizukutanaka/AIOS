@@ -149,9 +149,9 @@ class SemanticCache:
             ph, snippet, resp, mdl, emb_json, tok, created, hits = row
             if mdl != model:
                 continue
-            try:
-                emb = json.loads(emb_json)
-            except Exception:
+            from aictl.core.rag import decode_stored_embedding
+            emb = decode_stored_embedding(emb_json)
+            if emb is None:
                 continue
             score = cosine(query_vec, emb)
             if score >= self.threshold and score > best_score:
@@ -304,8 +304,9 @@ class SemanticCache:
         semantic = False
         if sample and sample[0]:
             try:
-                from aictl.core.rag import FALLBACK_DIM
-                semantic = len(json.loads(sample[0])) != FALLBACK_DIM
+                from aictl.core.rag import FALLBACK_DIM, decode_stored_embedding
+                decoded = decode_stored_embedding(sample[0])
+                semantic = decoded is not None and len(decoded) != FALLBACK_DIM
             except Exception:
                 semantic = False
 

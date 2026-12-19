@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -92,6 +93,34 @@ class Chunk:
     text: str          # The chunk content
     embedding: list[float] | None = None
     indexed_at: float = 0.0
+
+
+def decode_stored_embedding(raw: str) -> list[float] | None:
+    """Decode a persisted embedding, or return None for row-local corruption.
+
+    Embeddings are written by json.dumps(chunk.embedding) as a list of finite
+    numbers. SQLite corruption or a hand-edited row must not raise through a
+    retrieval scan and take every valid row with it; the row is simply not
+    usable for dense similarity.
+    """
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(value, list):
+        return None
+    result: list[float] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        try:
+            number = float(item)
+        except OverflowError:
+            return None
+        if not math.isfinite(number):
+            return None
+        result.append(number)
+    return result
 
 
 # ─── Storage ───────────────────────────────────────────────
@@ -191,9 +220,12 @@ class RagStore:
                 "WHERE c.embedding IS NOT NULL"
             ):
                 doc_id, chunk_idx, source, text, emb_json = row
+                embedding = decode_stored_embedding(emb_json)
+                if embedding is None:
+                    continue
                 yield Chunk(
                     doc_id=doc_id, chunk_idx=chunk_idx, source=source,
-                    text=text, embedding=json.loads(emb_json),
+                    text=text, embedding=embedding,
                 )
 
     def stats(self) -> dict[str, Any]:
@@ -212,7 +244,8 @@ class RagStore:
         semantic = False
         if sample and sample[0]:
             try:
-                semantic = len(json.loads(sample[0])) != FALLBACK_DIM
+                decoded = decode_stored_embedding(sample[0])
+                semantic = decoded is not None and len(decoded) != FALLBACK_DIM
             except Exception:
                 semantic = False
         return {
