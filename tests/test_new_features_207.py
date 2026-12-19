@@ -270,6 +270,44 @@ class TestSharedIsolationSupport(unittest.TestCase):
         Probe().run()
         self.assertEqual(get_default_tracker().persistence_enabled(), before)
 
+    def test_semantic_cache_singleton_is_isolated_and_restored(self):
+        # Regression for the order interactions observed with
+        # test_new_features_233/238 and independently reproducible with
+        # test_new_features_208/238: without this isolation the cache captured
+        # a temporary state directory, whose deletion made a later TCO call
+        # fail with "unable to open database file".
+        from aictl.core import sem_cache
+
+        original = sem_cache._DEFAULT_CACHE
+        with tempfile.TemporaryDirectory() as marker_dir:
+            marker = sem_cache.SemanticCache(Path(marker_dir) / "marker.db")
+            sem_cache._DEFAULT_CACHE = marker
+
+            class Probe(unittest.TestCase):
+                def runTest(self):
+                    assert sem_cache._DEFAULT_CACHE is not marker
+                    with tempfile.TemporaryDirectory() as state_dir:
+                        saved = {name: os.environ.get(name)
+                                 for name in ("AIOS_STATE_DIR", "AICTL_STATE_DIR")}
+                        os.environ["AIOS_STATE_DIR"] = state_dir
+                        os.environ["AICTL_STATE_DIR"] = state_dir
+                        try:
+                            cache = sem_cache.get_default_cache()
+                            assert Path(cache.db_path).parent == Path(state_dir)
+                        finally:
+                            for name, previous in saved.items():
+                                if previous is None:
+                                    os.environ.pop(name, None)
+                                else:
+                                    os.environ[name] = previous
+
+            try:
+                result = Probe().run()
+                self.assertTrue(result.wasSuccessful())
+                self.assertIs(sem_cache._DEFAULT_CACHE, marker)
+            finally:
+                sem_cache._DEFAULT_CACHE = original
+
     def test_duplicated_boilerplate_is_gone(self):
         # The four files that carried ten copies must now share one.
         for name in ("192", "193", "195", "196"):

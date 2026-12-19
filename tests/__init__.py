@@ -32,6 +32,7 @@ import atexit
 import os
 import shutil
 import tempfile
+import unittest
 
 _ENV_NAMES = ("AIOS_STATE_DIR", "AICTL_STATE_DIR")
 
@@ -40,3 +41,34 @@ if not any(os.environ.get(name) for name in _ENV_NAMES):
     for _name in _ENV_NAMES:
         os.environ[_name] = _suite_state_dir
     atexit.register(shutil.rmtree, _suite_state_dir, ignore_errors=True)
+
+
+def _install_semantic_cache_isolation() -> None:
+    """Give every test a fresh semantic-cache singleton.
+
+    `SemanticCache` binds its SQLite path when the process-wide singleton is
+    first used. Without per-test isolation, a test whose first cache use happens
+    inside a temporary state directory leaves later tests pointing at a deleted
+    directory. Wrapping `unittest.TestCase.run` here, beneath all test modules,
+    is the same kind of floor as the suite state directory above: individual
+    tests remain free to use the cache within their own boundaries, but cannot
+    pass cache state to the next test.
+    """
+    if getattr(unittest.TestCase.run, "_aictl_semantic_cache_isolation", False):
+        return
+    original_run = unittest.TestCase.run
+
+    def run_with_semantic_cache_isolation(self, result=None):
+        from aictl.core import sem_cache
+        previous = sem_cache._DEFAULT_CACHE
+        sem_cache._DEFAULT_CACHE = None
+        try:
+            return original_run(self, result)
+        finally:
+            sem_cache._DEFAULT_CACHE = previous
+
+    run_with_semantic_cache_isolation._aictl_semantic_cache_isolation = True
+    unittest.TestCase.run = run_with_semantic_cache_isolation
+
+
+_install_semantic_cache_isolation()
