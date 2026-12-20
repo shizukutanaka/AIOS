@@ -16,9 +16,12 @@ import collections
 import json
 import threading
 import time
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from aictl.core.validation import finite_number
 
 
 @dataclass
@@ -233,7 +236,7 @@ def load_registry(path: Path) -> dict[str, Any]:
         if not isinstance(clean.get("tenant_class"), str):
             clean["tenant_class"] = "standard"
         created_at = clean.get("created_at", 0)
-        if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+        if not finite_number(created_at):
             clean["created_at"] = 0
         if "api_key_ids" in clean:
             key_ids = clean.get("api_key_ids")

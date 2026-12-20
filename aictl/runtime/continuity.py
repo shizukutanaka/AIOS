@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aictl.core.validation import finite_number
+
 
 @dataclass
 class ContextSnapshot:
@@ -52,11 +54,16 @@ def validate_context_snapshot_record(data: Any) -> list[str]:
                 f"{field_name} must be a string, got {type(data[field_name]).__name__}")
 
     for field_name in ("created_at", "size_bytes", "num_entries", "ttl_seconds"):
-        if field_name in data and (
-                isinstance(data[field_name], bool)
-                or not isinstance(data[field_name], (int, float))):
+        if field_name in data and not finite_number(data[field_name]):
             problems.append(
-                f"{field_name} must be a number, got {type(data[field_name]).__name__}")
+                f"{field_name} must be a finite number, got {type(data[field_name]).__name__}")
+    if finite_number(data.get("created_at")) and data["created_at"] < 0:
+        problems.append("created_at must be >= 0")
+    for field_name in ("size_bytes", "num_entries"):
+        if finite_number(data.get(field_name)) and data[field_name] < 0:
+            problems.append(f"{field_name} must be >= 0")
+    if finite_number(data.get("ttl_seconds")) and data["ttl_seconds"] <= 0:
+        problems.append("ttl_seconds must be > 0")
 
     if "metadata" in data and not isinstance(data["metadata"], dict):
         problems.append(f"metadata must be an object, got {type(data['metadata']).__name__}")

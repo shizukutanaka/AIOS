@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import secrets
 import threading
 import time
@@ -23,6 +22,7 @@ from typing import Any
 
 from aictl.core.state import resolve_state_dir
 from aictl.core.atomicio import atomic_write_text
+from aictl.core.validation import finite_number
 
 
 def key_id_for(raw_key: str) -> str:
@@ -211,11 +211,7 @@ class KeyManager:
                    for field in integer_fields):
                 continue
             if any(field in key_data and
-                   (isinstance(key_data[field], bool)
-                    or not isinstance(key_data[field], (int, float))
-                    or (isinstance(key_data[field], float)
-                        and not math.isfinite(key_data[field]))
-                    or key_data[field] < 0)
+                   (not finite_number(key_data[field]) or key_data[field] < 0)
                    for field in numeric_fields):
                 continue
             clean[key_id] = key_data

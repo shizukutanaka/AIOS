@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from aictl.core.state import StateStore
+from aictl.core.validation import finite_number
 from aictl.core.constants import DAEMON_PORT
 
 
@@ -74,8 +75,7 @@ class NodeManager:
             if any(not isinstance(peer_data.get(field), str)
                    for field in ("node_id", "hostname", "address")):
                 continue
-            if any(field in peer_data and
-                   (isinstance(peer_data[field], bool) or not isinstance(peer_data[field], (int, float)))
+            if any(field in peer_data and not finite_number(peer_data[field])
                    for field in numeric_fields):
                 continue
             if any(field in peer_data and not isinstance(peer_data[field], str)

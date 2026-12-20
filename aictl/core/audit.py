@@ -16,6 +16,7 @@ Rotation: new file per day or when size exceeds 10MB
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -40,6 +41,33 @@ class AuditEntry:
         """Set defaults for audit entry."""
         if self.timestamp == 0:
             self.timestamp = time.time()
+
+
+def _valid_audit_data(data: Any) -> bool:
+    """True when a persisted JSON row has the AuditEntry shape.
+
+    Rows are operator-visible compliance evidence. A scalar/array row, or an
+    object whose typed fields were corrupted, must be ignored rather than
+    either crashing the reader or becoming a synthetic blank entry.
+    """
+    if not isinstance(data, dict):
+        return False
+    timestamp = data.get("timestamp", 0.0)
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or timestamp <= 0:
+        return False
+    try:
+        if not math.isfinite(float(timestamp)):
+            return False
+    except OverflowError:
+        return False
+    for key in ("event", "actor", "resource", "action", "outcome"):
+        if not isinstance(data.get(key), str):
+            return False
+    if "node_id" in data and not isinstance(data["node_id"], str):
+        return False
+    if "details" in data and not isinstance(data["details"], dict):
+        return False
+    return True
 
 
 class AuditLog:
@@ -83,6 +111,8 @@ class AuditLog:
                     for line in reversed(lines):
                         try:
                             data = json.loads(line)
+                            if not _valid_audit_data(data):
+                                continue
                             if event_filter and data.get("event", "") != event_filter:
                                 continue
                             entries.append(AuditEntry(**{

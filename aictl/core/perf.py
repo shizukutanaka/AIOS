@@ -18,6 +18,7 @@ Design choices:
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -114,6 +115,32 @@ def measure(command: str) -> Iterator[dict[str, Any]]:
         ))
 
 
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _valid_perf_data(data: Any) -> bool:
+    """True when a persisted row has the PerfRecord field types."""
+    if not isinstance(data, dict):
+        return False
+    for key in ("timestamp", "duration_ms", "rss_mb_peak"):
+        if key in data and (not _finite_number(data[key]) or data[key] < 0):
+            return False
+    if "command" in data and not isinstance(data["command"], str):
+        return False
+    if "error_type" in data and not isinstance(data["error_type"], str):
+        return False
+    if "exit_code" in data and (
+            isinstance(data["exit_code"], bool) or not isinstance(data["exit_code"], int)):
+        return False
+    return True
+
+
 def read_recent(limit: int = 50) -> list[PerfRecord]:
     """Read the most recent perf records. Robust to corrupted lines."""
     # limit==0 must mean "no records": lines[-0:] would otherwise return every
@@ -133,7 +160,7 @@ def read_recent(limit: int = 50) -> list[PerfRecord]:
     for line in lines[-limit:]:
         try:
             d = json.loads(line)
-            if not isinstance(d, dict):
+            if not _valid_perf_data(d):
                 continue
             # Filter unknown keys so a record written by a newer aictl (with an
             # extra field) still loads with its known fields, instead of being

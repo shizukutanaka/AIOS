@@ -60,6 +60,23 @@ class LogEntry:
         return json.dumps(d, separators=(",", ":"))
 
 
+def _valid_log_data(entry: Any) -> bool:
+    """True when a persisted JSONL row has the structured-log core shape.
+
+    Extra fields are part of the format and remain unrestricted, but the core
+    fields consumed by readers/formatters must be strings when present.
+    """
+    if not isinstance(entry, dict):
+        return False
+    for key in ("ts", "level", "logger", "msg"):
+        if not isinstance(entry.get(key), str):
+            return False
+    for key in ("node_id", "correlation_id"):
+        if key in entry and not isinstance(entry[key], str):
+            return False
+    return True
+
+
 class StructuredLogger:
     """JSON Lines logger with file rotation."""
 
@@ -163,6 +180,8 @@ class StructuredLogger:
                 for line in reversed(lines):
                     try:
                         entry = json.loads(line)
+                        if not _valid_log_data(entry):
+                            continue
                         if level and entry.get("level") != level:
                             continue
                         entries.append(entry)

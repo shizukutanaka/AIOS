@@ -50,6 +50,23 @@ def model_files(path: Path) -> list[Path]:
     return []
 
 
+def _verification_record(base: Any) -> dict[str, Any]:
+    """Return the verification-relevant view of one persisted baseline.
+
+    A malformed record is not evidence that the file is intact. It is mapped
+    to an empty digest so verification fails closed as drift instead of
+    crashing (or, worse, being dropped and making the file look unbaselined).
+    """
+    malformed = {"digest": "", "source": "", "baseline_error": "malformed baseline record"}
+    if not isinstance(base, dict):
+        return dict(malformed)
+    digest = base.get("digest")
+    if not isinstance(digest, str):
+        return dict(malformed)
+    source = base.get("source", "")
+    return {"digest": digest, "source": source if isinstance(source, str) else ""}
+
+
 class BaselineStore:
     """Persists `{abs_path: {digest, size, recorded_at}}` as a JSON sidecar."""
 
@@ -118,13 +135,16 @@ class BaselineStore:
                 results.append({"path": key, "status": "new"})
                 continue
             actual = sha256_file(f)
-            status = "ok" if actual == base["digest"] else "changed"
+            verified = _verification_record(base)
+            status = "ok" if actual == verified["digest"] else "changed"
             results.append({
                 "path": key, "status": status,
-                "expected": base["digest"], "actual": actual,
+                "expected": verified["digest"], "actual": actual,
                 # Baselines recorded before this field existed have no "source"
                 # key; treat them as plain (unattributed) trust-on-first-use.
-                "source": base.get("source", ""),
+                "source": verified["source"],
+                **({"baseline_error": verified["baseline_error"]}
+                   if "baseline_error" in verified else {}),
             })
 
         # A baselined file that lives under `target` but is gone from disk.
@@ -133,15 +153,26 @@ class BaselineStore:
             if key in seen:
                 continue
             if key == target_prefix or key.startswith(target_prefix.rstrip("/") + "/"):
+                verified = _verification_record(base)
                 results.append({"path": key, "status": "missing",
-                                "expected": base["digest"],
-                                "source": base.get("source", "")})
+                                "expected": verified["digest"],
+                                "source": verified["source"],
+                                **({"baseline_error": verified["baseline_error"]}
+                                   if "baseline_error" in verified else {})})
 
         return sorted(results, key=lambda r: r["path"])
 
     def list_all(self) -> dict[str, dict[str, Any]]:
-        """Every recorded baseline entry."""
-        return self._load()
+        """Every recorded baseline entry, with malformed records made safe."""
+        data = self._load()
+        safe: dict[str, dict[str, Any]] = {}
+        for key, base in data.items():
+            verified = _verification_record(base)
+            if isinstance(base, dict) and "baseline_error" not in verified:
+                safe[key] = base
+            else:
+                safe[key] = verified
+        return safe
 
     def check_all(self) -> list[dict[str, Any]]:
         """Re-check EVERY baselined file system-wide, no target path needed.
@@ -158,16 +189,19 @@ class BaselineStore:
         results: list[dict[str, Any]] = []
         for key, base in data.items():
             path = Path(key)
-            source = base.get("source", "")
+            verified = _verification_record(base)
+            error = ({"baseline_error": verified["baseline_error"]}
+                     if "baseline_error" in verified else {})
             if not path.exists():
                 results.append({"path": key, "status": "missing",
-                                "expected": base["digest"], "source": source})
+                                "expected": verified["digest"],
+                                "source": verified["source"], **error})
                 continue
             actual = sha256_file(path)
-            status = "ok" if actual == base["digest"] else "changed"
+            status = "ok" if actual == verified["digest"] else "changed"
             results.append({"path": key, "status": status,
-                            "expected": base["digest"], "actual": actual,
-                            "source": source})
+                            "expected": verified["digest"], "actual": actual,
+                            "source": verified["source"], **error})
         return sorted(results, key=lambda r: r["path"])
 
 
