@@ -34,6 +34,7 @@ from typing import Any
 
 import hashlib
 import heapq
+import math
 import json
 import os
 import re
@@ -776,12 +777,62 @@ def _knn_examples_hash() -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _finite_vector_value(value: int | float) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _valid_knn_cache_entry(entry: Any) -> bool:
+    """True when a persisted kNN cache entry is internally consistent."""
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("bank_hash"), str):
+        return False
+    if not isinstance(entry.get("semantic"), bool):
+        return False
+    built_at = entry.get("built_at")
+    if (isinstance(built_at, bool) or not isinstance(built_at, (int, float))
+            or built_at < 0):
+        return False
+    try:
+        if not math.isfinite(float(built_at)):
+            return False
+    except OverflowError:
+        return False
+    bank = entry.get("bank")
+    if not isinstance(bank, list) or len(bank) != len(_KNN_EXAMPLES):
+        return False
+    dimensions: set[int] = set()
+    for row, (tier, prompt) in zip(bank, _KNN_EXAMPLES):
+        if not isinstance(row, dict):
+            return False
+        if row.get("tier") != tier or row.get("prompt") != prompt:
+            return False
+        vector = row.get("vector")
+        if (not isinstance(vector, list) or not vector
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not _finite_vector_value(value) for value in vector)):
+            return False
+        dimensions.add(len(vector))
+    if len(dimensions) != 1:
+        return False
+    from aictl.core.rag import FALLBACK_DIM
+    dimension = next(iter(dimensions))
+    return entry["semantic"] == (dimension != FALLBACK_DIM)
+
+
 def _knn_bank_is_fresh(entry: dict[str, Any], bank_hash: str) -> bool:
     if entry.get("bank_hash") != bank_hash:
         return False
     if entry.get("semantic"):
         return True
-    return (time.time() - float(entry.get("built_at", 0))) < _KNN_CACHE_RETRY_AFTER_S
+    built_at = entry.get("built_at", 0)
+    if (isinstance(built_at, bool) or not isinstance(built_at, (int, float))
+            or not _finite_vector_value(built_at)):
+        return False
+    return (time.time() - built_at) < _KNN_CACHE_RETRY_AFTER_S
 
 
 def _get_knn_bank() -> tuple[list[dict[str, Any]], bool]:
@@ -806,7 +857,8 @@ def _get_knn_bank() -> tuple[list[dict[str, Any]], bool]:
     if cache_path.exists():
         try:
             cached = json.loads(cache_path.read_text())
-            if isinstance(cached, dict) and _knn_bank_is_fresh(cached, bank_hash):
+            if (isinstance(cached, dict) and _valid_knn_cache_entry(cached)
+                    and _knn_bank_is_fresh(cached, bank_hash)):
                 with _KNN_CACHE_LOCK:
                     _KNN_BANK_MEMO = cached
                 return cached["bank"], cached["semantic"]

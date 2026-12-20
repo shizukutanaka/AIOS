@@ -94,15 +94,26 @@ def load_subscriptions(state_dir: Path | None = None) -> list[HookSubscription]:
     for item in data["subscriptions"]:
         if not isinstance(item, dict):
             continue
-        try:
-            subs.append(HookSubscription(
-                event_type=str(item["event_type"]),
-                kind=str(item["kind"]),
-                target=str(item["target"]),
-                enabled=bool(item.get("enabled", True)),
-            ))
-        except KeyError:
+        event_type = item.get("event_type")
+        kind = item.get("kind")
+        target = item.get("target")
+        enabled = item.get("enabled")
+        # Persisted subscriptions are execution directives. Unlike ordinary
+        # configuration, a corrupt record must not be coerced into a runnable
+        # value: bool("false") is True, str(42) is a syntactically valid path
+        # fragment, and either one can re-enable or redirect execution.
+        if (not isinstance(event_type, str) or not event_type
+                or not isinstance(kind, str)
+                or not isinstance(target, str)
+                or not isinstance(enabled, bool)
+                or validate_target(kind, target) is not None):
             continue
+        subs.append(HookSubscription(
+            event_type=event_type,
+            kind=kind,
+            target=target,
+            enabled=enabled,
+        ))
     return subs
 
 

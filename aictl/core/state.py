@@ -15,11 +15,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from aictl.core.constants import STATE_DIR_PERMISSIONS
+from aictl.core.constants import SQLITE_INT64_MAX, STATE_DIR_PERMISSIONS
 from typing import Any
 
 from aictl.core.atomicio import atomic_write_text
 from aictl.core.filelock import file_lock
+from aictl.core.validation import finite_number
 
 
 DEFAULT_STATE_DIR = Path.home() / ".aios"
@@ -168,6 +169,34 @@ def _secure_state_dir(path: Path) -> bool:
         return False
 
 
+def _valid_model_row(row: dict[str, Any]) -> bool:
+    """True when a models.db row has the registry writer's types.
+
+    SQLite's type affinity does not enforce the declared column types: a
+    non-numeric string can live in an INTEGER/REAL column. In particular a
+    signed value of "false" is truthy in Python and would otherwise pass the
+    proxy's signed-model enforcement gate.
+    """
+    for key in ("id", "name", "digest"):
+        if not isinstance(row.get(key), str):
+            return False
+    for key in ("format", "signer", "status"):
+        if not isinstance(row.get(key), str):
+            return False
+    size_bytes = row.get("size_bytes")
+    if (isinstance(size_bytes, bool) or not isinstance(size_bytes, int)
+            or not 0 <= size_bytes <= SQLITE_INT64_MAX):
+        return False
+    signed = row.get("signed")
+    if (isinstance(signed, bool) or not isinstance(signed, int)
+            or signed not in (0, 1)):
+        return False
+    registered_at = row.get("registered_at")
+    if not finite_number(registered_at) or registered_at < 0:
+        return False
+    return True
+
+
 class StateStore:
     """Filesystem + SQLite state store."""
 
@@ -250,7 +279,7 @@ class StateStore:
             if not isinstance(d.get("name"), str) or not isinstance(d.get("file"), str):
                 continue
             applied_at = d.get("applied_at", 0.0)
-            if isinstance(applied_at, bool) or not isinstance(applied_at, (int, float)):
+            if not finite_number(applied_at):
                 continue
             if "status" in d and not isinstance(d["status"], str):
                 continue
@@ -333,6 +362,7 @@ class StateStore:
         try:
             cur = db.execute("SELECT * FROM models ORDER BY registered_at DESC")
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, r)) for r in cur.fetchall()]
+            return [row for row in (dict(zip(cols, r)) for r in cur.fetchall())
+                    if _valid_model_row(row)]
         finally:
             db.close()

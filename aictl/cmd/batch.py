@@ -29,6 +29,7 @@ from pathlib import Path
 from aictl.core.output import ok, warn, err, print_json, print_table
 from aictl.core.atomicio import atomic_write_text
 from aictl.core.state import resolve_state_dir
+from aictl.core.validation import finite_number
 
 
 def register(sub: Any) -> None:
@@ -304,7 +305,7 @@ def _load(state_dir: Any = None) -> dict[str, Any]:
                         if not isinstance(clean.get("model"), str):
                             clean["model"] = "auto"
                         last_run = clean.get("last_run")
-                        if last_run is None or isinstance(last_run, bool) or not isinstance(last_run, (int, float)):
+                        if last_run is None or not finite_number(last_run):
                             clean["last_run"] = None
                         if not isinstance(clean.get("last_status"), str):
                             clean["last_status"] = "pending"

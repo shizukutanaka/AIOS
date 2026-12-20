@@ -6,6 +6,7 @@ from typing import Any
 
 import argparse
 import json
+import math
 
 from aictl.core.output import ok, err, warn, print_json
 from aictl.core.state import StateStore, StackEntry
@@ -22,6 +23,42 @@ def _major_version(version: Any) -> int:
         return int(str(version).split(".")[0])
     except (ValueError, TypeError):
         return SUPPORTED_EXPORT_VERSION
+
+
+def _stack_type_problem(entry: dict[str, Any]) -> str:
+    """Return a field-level problem for an imported stack, or empty string."""
+    for key in ("name", "file", "status"):
+        if key in entry and not isinstance(entry[key], str):
+            return f"{key} must be a string"
+    applied_at = entry.get("applied_at")
+    if applied_at is not None:
+        if (isinstance(applied_at, bool)
+                or not isinstance(applied_at, (int, float))):
+            return "applied_at must be a finite number"
+        try:
+            finite = math.isfinite(float(applied_at))
+        except OverflowError:
+            finite = False
+        if not finite:
+            return "applied_at must be a finite number"
+    services = entry.get("services")
+    if services is not None and (
+            not isinstance(services, list)
+            or any(not isinstance(service, dict) for service in services)):
+        return "services must be a list of objects"
+    return ""
+
+
+def _model_type_problem(entry: dict[str, Any]) -> str:
+    """Return a field-level problem for an imported model, or empty string."""
+    for key in ("id", "name", "digest", "format"):
+        if key in entry and not isinstance(entry[key], str):
+            return f"{key} must be a string"
+    signed = entry.get("signed", False)
+    if (not isinstance(signed, (bool, int))
+            or (not isinstance(signed, bool) and signed not in (0, 1))):
+        return "signed must be a boolean or integer 0/1"
+    return ""
 
 
 def register(sub: Any) -> None:
@@ -111,6 +148,10 @@ def run(args: argparse.Namespace) -> int:
                 warnings.append(
                     f"stack entry is {type(d).__name__}, not an object; skipped")
                 continue
+            type_problem = _stack_type_problem(d)
+            if type_problem:
+                warnings.append(f"stack {d.get('name', '?')}: {type_problem}; skipped")
+                continue
             try:
                 entry = StackEntry(**{k: v for k, v in d.items()
                                       if k in StackEntry.__dataclass_fields__})
@@ -125,6 +166,10 @@ def run(args: argparse.Namespace) -> int:
             if not isinstance(m, dict):
                 warnings.append(
                     f"model entry is {type(m).__name__}, not an object; skipped")
+                continue
+            type_problem = _model_type_problem(m)
+            if type_problem:
+                warnings.append(f"model {m.get('name', '?')}: {type_problem}; skipped")
                 continue
             try:
                 if not dry:

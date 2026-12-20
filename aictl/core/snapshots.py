@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from aictl.core.constants import SQLITE_INT64_MAX
+from aictl.core.validation import finite_number
 from aictl.core.state import StateStore
 
 
@@ -39,11 +40,7 @@ SNAPSHOT_REQUIRED_FIELDS = ("snapshot_id", "created_at", "version", "stacks", "m
 
 
 def _is_finite_number(value: Any) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if isinstance(value, int):
-        return True
-    return math.isfinite(value)
+    return finite_number(value)
 
 
 def _check_field_types(section: dict[str, Any], types: dict[str, Any],

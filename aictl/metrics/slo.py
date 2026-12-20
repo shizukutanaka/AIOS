@@ -14,8 +14,11 @@ Defines the standard metrics for SLO monitoring:
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
+
+from aictl.core.constants import SQLITE_INT64_MAX
 
 
 @dataclass
@@ -256,10 +259,28 @@ def goodput_from_spans(
             span = json.loads(line)
         except json.JSONDecodeError:
             continue
-        ttft_ms = float(span.get("ttft_ms", 0.0))
-        out_tokens = int(span.get("output_tokens", 0))
-        start_ns = int(span.get("start_time_ns", 0))
-        end_ns = int(span.get("end_time_ns", 0))
+        if not isinstance(span, dict):
+            continue
+        ttft_ms = span.get("ttft_ms", 0.0)
+        out_tokens = span.get("output_tokens", 0)
+        start_ns = span.get("start_time_ns", 0)
+        end_ns = span.get("end_time_ns", 0)
+        if isinstance(ttft_ms, bool) or not isinstance(ttft_ms, (int, float)):
+            continue
+        try:
+            if not math.isfinite(float(ttft_ms)):
+                continue
+        except OverflowError:
+            continue
+        if (isinstance(out_tokens, bool) or not isinstance(out_tokens, int)
+                or not 0 <= out_tokens <= SQLITE_INT64_MAX):
+            continue
+        if (isinstance(start_ns, bool) or not isinstance(start_ns, int)
+                or not 0 <= start_ns <= SQLITE_INT64_MAX):
+            continue
+        if (isinstance(end_ns, bool) or not isinstance(end_ns, int)
+                or not 0 <= end_ns <= SQLITE_INT64_MAX):
+            continue
         if ttft_ms <= 0 or out_tokens <= 0 or end_ns <= start_ns:
             continue  # incomplete span; skip
         duration_ms = (end_ns - start_ns) / 1_000_000

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from aictl.core.constants import MIN_SCHEDULE_INTERVAL_SECS
+from aictl.core.validation import finite_number
 
 
 def _field_matches(field: str, value: int) -> bool:
@@ -179,7 +180,7 @@ def run_due_warmup(state_dir: Path | None = None,
         return None
 
     next_run = schedule.get("next_run", 0)
-    if isinstance(next_run, bool) or not isinstance(next_run, (int, float)):
+    if not finite_number(next_run) or next_run < 0:
         return None
     if now < next_run:
         return None
@@ -201,7 +202,7 @@ def run_due_warmup(state_dir: Path | None = None,
     # non-positive value would make next_run <= now forever, busy-firing the
     # warmup on every scheduler tick instead of respecting any interval.
     interval_secs = schedule.get("interval_secs", 3600)
-    if (isinstance(interval_secs, bool) or not isinstance(interval_secs, (int, float))
+    if (not finite_number(interval_secs)
             or interval_secs < MIN_SCHEDULE_INTERVAL_SECS):
         interval_secs = MIN_SCHEDULE_INTERVAL_SECS
     schedule["next_run"] = now + interval_secs
