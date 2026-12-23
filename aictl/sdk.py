@@ -38,6 +38,7 @@ The vast majority never reach past the first tier. That's the goal.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -216,6 +217,8 @@ class _AmbientContext:
 
     def note_usage(self, tokens: int, cached: bool = False) -> None:
         """Record token usage for this session and optional team quota."""
+        if isinstance(tokens, float) and not math.isfinite(tokens):
+            raise ValueError("tokens must be finite")
         self._usage["calls"] += 1
         self._usage["tokens"] += tokens
         if cached:
@@ -722,6 +725,8 @@ class _AI:
 
 def _update_team_quota(tokens: int) -> None:
     """Increment team quota if AICTL_TEAM env var is set. Never raises."""
+    if isinstance(tokens, float) and not math.isfinite(tokens):
+        return
     team = os.environ.get("AICTL_TEAM", "")
     if not team:
         return
@@ -730,12 +735,17 @@ def _update_team_quota(tokens: int) -> None:
         qpath = Path(base) / "quotas.json"
         if not qpath.exists():
             return
+        from aictl.cmd.quota import _validated_team
         qdata = json.loads(qpath.read_text())
-        if team in qdata.get("teams", {}):
-            qdata["teams"][team]["used_tokens"] = (
-                qdata["teams"][team].get("used_tokens", 0) + tokens
-            )
-            atomic_write_text(qpath, json.dumps(qdata, indent=2, ensure_ascii=False))
+        teams = qdata.get("teams") if isinstance(qdata, dict) else None
+        if not isinstance(teams, dict):
+            return
+        clean = _validated_team(teams.get(team))
+        if clean is None:
+            return
+        clean["used_tokens"] = clean.get("used_tokens", 0) + tokens
+        teams[team] = clean
+        atomic_write_text(qpath, json.dumps(qdata, indent=2, ensure_ascii=False))
     except Exception:
         pass  # best-effort; failure is non-critical
 
@@ -834,6 +844,8 @@ def _complete(
         choice = data["choices"][0]["message"]
         text = choice.get("content", "")
         tokens = data.get("usage", {}).get("total_tokens", 0)
+        if isinstance(tokens, float) and not math.isfinite(tokens):
+            raise ValueError("usage.total_tokens must be finite")
         return text, tokens
     except Exception as e:
         if not allow_cloud:

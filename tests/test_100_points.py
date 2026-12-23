@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -206,6 +207,7 @@ class TestQuotaContracts(unittest.TestCase):
 
     def tearDown(self):
         os.environ.pop("AIOS_STATE_DIR", None)
+        os.environ.pop("AICTL_TEAM", None)
         self._td.cleanup()
 
     def _create(self, team, limit=1_000_000):
@@ -259,6 +261,48 @@ class TestQuotaContracts(unittest.TestCase):
         self.assertEqual(db["teams"]["ok-float"]["tokens_per_month"], 1000.5)
         self.assertEqual(db["teams"]["ok-float"]["used_tokens"], 25.5)
         self.assertEqual(db["teams"]["ok-float"]["priority"], "low")
+
+    def test_sdk_update_normalizes_non_finite_used_tokens(self):
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                self._write_raw_quotas(
+                    f'"sdk-team": {{"tokens_per_month": 1000, "priority": "normal", "used_tokens": {literal}}}')
+                os.environ["AICTL_TEAM"] = "sdk-team"
+                from aictl.sdk import _update_team_quota
+                _update_team_quota(10)
+                saved_text = Path(self._td.name, "quotas.json").read_text(encoding="utf-8")
+                self.assertNotIn(literal, saved_text)
+                saved = json.loads(saved_text)
+                used = saved["teams"]["sdk-team"]["used_tokens"]
+                self.assertEqual(used, 10)
+                self.assertTrue(math.isfinite(used))
+
+    def test_sdk_update_skips_non_finite_limit(self):
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                self._write_raw_quotas(
+                    f'"sdk-team": {{"tokens_per_month": {literal}, "priority": "normal", "used_tokens": 100}}')
+                os.environ["AICTL_TEAM"] = "sdk-team"
+                from aictl.sdk import _update_team_quota
+                _update_team_quota(10)
+                saved = json.loads(Path(self._td.name, "quotas.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["teams"]["sdk-team"]["used_tokens"], 100)
+
+    def test_sdk_update_finite_team_round_trip(self):
+        qdata = {"teams": {
+            "sdk-team": {"tokens_per_month": 1000, "priority": "high", "used_tokens": 7, "custom": "kept"},
+            "other-team": {"tokens_per_month": 2000, "priority": "low", "used_tokens": 3},
+        }}
+        Path(self._td.name, "quotas.json").write_text(json.dumps(qdata), encoding="utf-8")
+        os.environ["AICTL_TEAM"] = "sdk-team"
+        from aictl.sdk import _update_team_quota
+        _update_team_quota(10)
+        saved = json.loads(Path(self._td.name, "quotas.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["teams"]["sdk-team"]["used_tokens"], 17)
+        self.assertEqual(saved["teams"]["sdk-team"]["tokens_per_month"], 1000)
+        self.assertEqual(saved["teams"]["sdk-team"]["priority"], "high")
+        self.assertEqual(saved["teams"]["sdk-team"]["custom"], "kept")
+        self.assertEqual(saved["teams"]["other-team"], qdata["teams"]["other-team"])
 
     def test_create_stores_correct_values(self):
         self._create("team-a", 5_000_000)
