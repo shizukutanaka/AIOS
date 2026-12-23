@@ -216,6 +216,50 @@ class TestQuotaContracts(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             run_create(args)
 
+    def _write_raw_quotas(self, teams_json):
+        Path(self._td.name, "quotas.json").write_text(
+            '{"teams": {' + teams_json + '}}', encoding="utf-8")
+
+    def test_load_excludes_nan_limit(self):
+        self._write_raw_quotas(
+            '"nan-limit": {"tokens_per_month": NaN, "priority": "normal", "used_tokens": 100},'
+            '"ok": {"tokens_per_month": 1000, "priority": "high", "used_tokens": 250}')
+        from aictl.cmd.quota import _load
+        db = _load()
+        self.assertNotIn("nan-limit", db["teams"])
+        self.assertIn("ok", db["teams"])
+
+    def test_load_excludes_infinite_limit(self):
+        self._write_raw_quotas(
+            '"inf-limit": {"tokens_per_month": Infinity, "priority": "normal", "used_tokens": 100},'
+            '"ok": {"tokens_per_month": 1000, "priority": "high", "used_tokens": 250}')
+        from aictl.cmd.quota import _load
+        db = _load()
+        self.assertNotIn("inf-limit", db["teams"])
+        self.assertIn("ok", db["teams"])
+
+    def test_load_normalizes_nan_used_tokens_to_zero(self):
+        self._write_raw_quotas(
+            '"nan-used": {"tokens_per_month": 1000, "priority": "normal", "used_tokens": NaN},'
+            '"ok": {"tokens_per_month": 1000, "priority": "high", "used_tokens": 250}')
+        from aictl.cmd.quota import _load
+        db = _load()
+        self.assertEqual(db["teams"]["nan-used"]["used_tokens"], 0)
+        self.assertEqual(db["teams"]["ok"]["used_tokens"], 250)
+
+    def test_load_preserves_finite_teams(self):
+        self._write_raw_quotas(
+            '"ok-int": {"tokens_per_month": 1000, "priority": "high", "used_tokens": 250},'
+            '"ok-float": {"tokens_per_month": 1000.5, "priority": "low", "used_tokens": 25.5}')
+        from aictl.cmd.quota import _load
+        db = _load()
+        self.assertEqual(db["teams"]["ok-int"]["tokens_per_month"], 1000)
+        self.assertEqual(db["teams"]["ok-int"]["used_tokens"], 250)
+        self.assertEqual(db["teams"]["ok-int"]["priority"], "high")
+        self.assertEqual(db["teams"]["ok-float"]["tokens_per_month"], 1000.5)
+        self.assertEqual(db["teams"]["ok-float"]["used_tokens"], 25.5)
+        self.assertEqual(db["teams"]["ok-float"]["priority"], "low")
+
     def test_create_stores_correct_values(self):
         self._create("team-a", 5_000_000)
         from aictl.cmd.quota import _load

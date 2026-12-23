@@ -16,6 +16,7 @@ import argparse
 from typing import Any
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -217,11 +218,16 @@ def _load() -> dict[str, Any]:
                         if not isinstance(team, dict):
                             continue
                         limit = team.get("tokens_per_month")
-                        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
+                        if (isinstance(limit, bool)
+                                or not isinstance(limit, (int, float))
+                                or limit <= 0
+                                or (isinstance(limit, float) and not math.isfinite(limit))):
                             continue
                         clean = dict(team)
                         used = clean.get("used_tokens", 0)
-                        if isinstance(used, bool) or not isinstance(used, (int, float)):
+                        if (isinstance(used, bool)
+                                or not isinstance(used, (int, float))
+                                or (isinstance(used, float) and not math.isfinite(used))):
                             clean["used_tokens"] = 0
                         if not isinstance(clean.get("priority"), str):
                             clean["priority"] = "normal"
