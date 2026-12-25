@@ -65,6 +65,13 @@ def run_create(args: argparse.Namespace) -> int:
         else:
             err("Team name is required (empty or whitespace-only is not allowed).")
         return 1
+    if (isinstance(args.tokens_per_month, float)
+            and not math.isfinite(args.tokens_per_month)):
+        if getattr(args, "json", False):
+            print_json({"team": team, "error": "tokens-per-month must be finite"})
+        else:
+            err(f"tokens-per-month must be finite (got {args.tokens_per_month})")
+        return 1
     # A non-positive monthly budget is meaningless and would corrupt utilization
     # math / enforcement comparisons (negative "limit" reads as already-exceeded
     # or unlimited depending on the check). Reject it up front.
