@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal, overload
 
 from aictl.core.atomicio import atomic_write_text
+from aictl.core.filelock import file_lock
 from aictl.core.state import resolve_state_dir
 
 
@@ -736,16 +737,20 @@ def _update_team_quota(tokens: int) -> None:
         if not qpath.exists():
             return
         from aictl.cmd.quota import _validated_team
-        qdata = json.loads(qpath.read_text())
-        teams = qdata.get("teams") if isinstance(qdata, dict) else None
-        if not isinstance(teams, dict):
-            return
-        clean = _validated_team(teams.get(team))
-        if clean is None:
-            return
-        clean["used_tokens"] = clean.get("used_tokens", 0) + tokens
-        teams[team] = clean
-        atomic_write_text(qpath, json.dumps(qdata, indent=2, ensure_ascii=False))
+        # Serialize the load→modify→write against the CLI quota commands and
+        # other SDK processes. Atomic replacement alone does not stop two
+        # readers of the same old value from writing back last-writer-wins.
+        with file_lock(qpath):
+            qdata = json.loads(qpath.read_text())
+            teams = qdata.get("teams") if isinstance(qdata, dict) else None
+            if not isinstance(teams, dict):
+                return
+            clean = _validated_team(teams.get(team))
+            if clean is None:
+                return
+            clean["used_tokens"] = clean.get("used_tokens", 0) + tokens
+            teams[team] = clean
+            atomic_write_text(qpath, json.dumps(qdata, indent=2, ensure_ascii=False))
     except Exception:
         pass  # best-effort; failure is non-critical
 
